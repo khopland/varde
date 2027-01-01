@@ -529,10 +529,7 @@ final class Committer<T> {
             throw t;
         }
         task.staging.completing(new TaskStaging.Completion(settled[0], System.nanoTime() - start));
-        bound.afterCompletion(committed -> {
-            task.staging.completed(committed);
-            task.lost = committed && bound.rolledBackPartly(); // the row may be back, and nobody would run it
-        });
+        bound.afterCompletion(task.staging::completed);
         afterCompletion(task, bound, completions);
     }
 
@@ -558,7 +555,7 @@ final class Committer<T> {
         });
     }
 
-    /** What a task had staged is written in the caller's transaction, and waits again if that rolls back. */
+    /** What a task had staged is written in the caller's transaction, and waits again if that is undone. */
     private void afterCompletion(
         ActiveTaskHandle<T> task, TransactionBinding.ActiveTransaction bound, List<Consumer<Boolean>> completions
     ) {
@@ -603,10 +600,9 @@ final class Committer<T> {
         CallerTx caller = new CallerTx(engine, null);
         Optional<TransactionBinding.ActiveTransaction> bound = caller.bound();
         if (bound.isPresent()) {
-            TransactionBinding.ActiveTransaction tx = bound.get();
             caller.run(true, (conn, _) -> work.run(conn));
             OnceResults.Pending token = results.putPending(step, result);
-            tx.afterCompletion(committed -> results.finishPending(step, token, committed && !tx.rolledBackPartly()));
+            bound.get().afterCompletion(committed -> results.finishPending(step, token, committed));
         } else {
             // The step has run, so wait for a database that is gone
             engine.tx.retrying(true, () -> !engine.mayCommit(), engine.config.nodeLease(), work);

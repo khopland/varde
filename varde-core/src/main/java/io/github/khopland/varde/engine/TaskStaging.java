@@ -23,8 +23,8 @@ final class TaskStaging<T> {
     /** A push that waits for the task's success, with the observer scope to close then. */
     record Staged(PushPath.Prepared push, VardeObserver.PushScope scope) {}
 
-    /** What a handler staged, which a saved cursor has written. */
-    record Written(List<CommitHook> hooks, List<Staged> staged) {}
+    /** What was staged, which a saved cursor has written: first what the handler did, then what the hooks did. */
+    record Written(List<CommitHook> hooks, List<Staged> staged, int stagedByHandler) {}
 
     /** What {@code task.complete()} did, in a transaction that has committed. */
     record Completion(TaskStore.Settled settled, long nanos) {}
@@ -50,6 +50,10 @@ final class TaskStaging<T> {
     private final List<CommitHook> hooks = new ArrayList<>(0);
     private final List<Staged> staged = new ArrayList<>(0);
     private int stagedByHandler = -1;
+    private boolean saves;
+    /** The save has begun to read what waits. What the end of another transaction puts back from then on is in {@link #later}. */
+    private boolean reads;
+    private final List<Written> later = new ArrayList<>(0);
     private @Nullable OnceResults once;
     private Completing completing = Completing.NO;
     private @Nullable Completion completion;
@@ -75,6 +79,7 @@ final class TaskStaging<T> {
     void beginCommit() {
         List<Staged> dropped;
         synchronized (this) {
+            reads = saves;
             if (stagedByHandler < 0) {
                 stagedByHandler = staged.size();
             }
@@ -87,7 +92,7 @@ final class TaskStaging<T> {
 
     /** After a cursor was saved: what was staged so far must not be written again. */
     synchronized Written takeWritten() {
-        Written written = new Written(List.copyOf(hooks), List.copyOf(staged));
+        Written written = new Written(List.copyOf(hooks), List.copyOf(staged), stagedByHandler < 0 ? staged.size() : stagedByHandler);
         hooks.clear();
         staged.clear();
         stagedByHandler = -1;
@@ -102,10 +107,39 @@ final class TaskStaging<T> {
         }
     }
 
-    /** The transaction that the cursor was saved in rolled back. */
-    synchronized void putBack(Written written) {
+    /** What the transaction that the cursor was saved in did is undone. The hooks run again, and stage theirs anew. */
+    void putBack(Written written) {
+        synchronized (this) {
+            if (reads) {
+                later.add(written);
+            } else {
+                stageAgain(written);
+            }
+        }
+        written.staged.subList(written.stagedByHandler, written.staged.size())
+            .forEach(s -> engine.pushes.close(s.scope, new VardeException("Staged push rolled back")));
+    }
+
+    private synchronized void stageAgain(Written written) {
         hooks.addAll(0, written.hooks);
-        staged.addAll(0, written.staged);
+        staged.addAll(0, written.staged.subList(0, written.stagedByHandler));
+    }
+
+    /** Runs {@code save}, which then takes all that waits for written, or none of it. */
+    private void saving(Runnable save) {
+        synchronized (this) {
+            saves = true;
+        }
+        try {
+            save.run();
+        } finally {
+            synchronized (this) {
+                saves = false;
+                reads = false;
+                later.forEach(this::stageAgain);
+                later.clear();
+            }
+        }
     }
 
     void close(Written written) {
@@ -130,7 +164,7 @@ final class TaskStaging<T> {
         saving.lock();
         try {
             EngineTestHooks.reached("before saveCursor(\"%s\")", cursor);
-            Objects.requireNonNull(task.committer, "committer").saveCursor(task, cursor);
+            saving(() -> Objects.requireNonNull(task.committer, "committer").saveCursor(task, cursor));
             EngineTestHooks.reached("after saveCursor(\"%s\")", cursor);
         } finally {
             saving.unlock();
@@ -172,7 +206,7 @@ final class TaskStaging<T> {
         try {
             checkMaySave("complete");
             EngineTestHooks.reached("before %s", "task.complete()");
-            Objects.requireNonNull(task.committer, "committer").complete(task);
+            saving(() -> Objects.requireNonNull(task.committer, "committer").complete(task));
             EngineTestHooks.reached("after %s", "task.complete()");
         } catch (EngineTestHooks.LostCommit e) {
             synchronized (this) {
@@ -204,6 +238,11 @@ final class TaskStaging<T> {
         return switch (completing) {
             case NO -> decision;
             case COMMITTED -> {
+                if (!hooks.isEmpty() || !staged.isEmpty()) {
+                    VardeEngine.log.warn("Task {} on topic {} is done without {} of its commit hooks and {} of its follow-up pushes: the"
+                        + " transaction that had saved them rolled back while another thread called task.complete(). Wait for the"
+                        + " threads of a handler before that", task.id(), task.topic(), hooks.size(), staged.size());
+                }
                 if (!(decision instanceof Decision.Success)) {
                     VardeEngine.log.warn("The handler of task {} on topic {} had finished it with task.complete(), so what came "
                         + "afterwards does not count: {}", task.id(), task.topic(), decision,
@@ -213,7 +252,8 @@ final class TaskStaging<T> {
             }
             // Success would lose what the handler wrote
             case WRITTEN, ROLLED_BACK -> decision instanceof Decision.Success ? Decision.retry(new VardeException(
-                "The transaction in which the handler called task.complete() did not commit, so the task is not done")) : decision;
+                "The transaction in which the handler called task.complete() did not commit, or went back to a savepoint, so the task"
+                    + " is not done")) : decision;
             case LOST -> Decision.retryUncounted(Duration.ZERO, new VardeException("The test kit simulated a crash before the commit"));
         };
     }

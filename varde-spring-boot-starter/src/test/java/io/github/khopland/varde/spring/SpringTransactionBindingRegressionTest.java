@@ -8,21 +8,25 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
+import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicHandler;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeException;
+import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.micrometer.ObservationVardeObserver;
 
@@ -347,6 +351,105 @@ class SpringTransactionBindingRegressionTest {
             })).hasMessage("first").satisfies(failure ->
                 assertThat(failure.getSuppressed()).extracting(Throwable::getMessage).containsExactly("second"));
             assertThat(ran).containsExactly("commit", "completion, committed: true");
+        }
+    }
+
+    /** Actions hear at once that their part is undone, the last one first, and nothing more at the end. */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void goingBackToASavepointUndoesTheActionsThatCameAfterIt(CapturedOutput output) {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(db.dataSource()));
+            SpringTransactionBinding binding = new SpringTransactionBinding(db.dataSource());
+            List<String> ran = new ArrayList<>();
+            Consumer<String> act = name -> {
+                TransactionBinding.ActiveTransaction transaction = binding.current().orElseThrow();
+                transaction.afterCommit(() -> ran.add(name + " visible"));
+                transaction.afterCompletion(committed -> ran.add(name + " " + committed));
+            };
+
+            tx.executeWithoutResult(status -> {
+                Object unknown = status.createSavepoint(); // nothing was registered yet
+                act.accept("a");
+                status.rollbackToSavepoint(unknown);
+                assertThat(ran).containsExactly("a false");
+                ran.clear();
+
+                act.accept("b");
+                Object outer = status.createSavepoint();
+                act.accept("c");
+                Object released = status.createSavepoint();
+                act.accept("d");
+                status.releaseSavepoint(released);
+                binding.current().orElseThrow().afterCompletion(_ -> {
+                    throw new IllegalStateException("must not keep Spring from rolling back");
+                });
+                status.createSavepoint();
+                act.accept("e");
+                status.rollbackToSavepoint(outer);
+                assertThat(ran).containsExactly("e false", "d false", "c false");
+                ran.clear();
+
+                act.accept("f");
+                status.rollbackToSavepoint(outer);
+                assertThat(ran).as("the savepoint is still there").containsExactly("f false");
+                ran.clear();
+                act.accept("g");
+            });
+            assertThat(ran).containsExactly("b visible", "g visible", "b true", "g true");
+            assertThat(output).contains("must not keep Spring from rolling back");
+        }
+    }
+
+    /** A push that a nested transaction took back wakes nobody, and its observers hear that it failed. */
+    @Test
+    void aPushThatASavepointUndidIsNotAnnounced() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            DataSourceTransactionManager manager = new DataSourceTransactionManager(db.dataSource());
+            TransactionTemplate tx = new TransactionTemplate(manager);
+            TransactionTemplate nested = new TransactionTemplate(manager);
+            nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+            List<String> heard = new ArrayList<>();
+            try (Varde varde = Varde.builder(db.dataSource()).transactionBinding(new SpringTransactionBinding(db.dataSource()))
+                    .observer(new VardeObserver() {
+                        @Override
+                        public void onEvent(TaskEvent event) {
+                            if (event instanceof TaskEvent.Pushed pushed) {
+                                heard.add("pushed " + pushed.identifier());
+                            }
+                        }
+
+                        @Override
+                        public PushScope openPushScope(String topic) {
+                            return new PushScope() {
+                                @Override
+                                public Map<String, String> systemMeta() {
+                                    return Map.of();
+                                }
+
+                                @Override
+                                public void onError(Throwable error) {
+                                    heard.add(String.valueOf(error.getMessage()));
+                                }
+
+                                @Override
+                                public void close() {
+                                    heard.add("closed");
+                                }
+                            };
+                        }
+                    }).topic(TX_DEMO_TOPIC_TOPIC, _ -> Decision.success()).build()) {
+                tx.executeWithoutResult(_ -> {
+                    varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "kept", "v"));
+                    nested.executeWithoutResult(status -> {
+                        varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "undone", "v"));
+                        status.setRollbackOnly();
+                    });
+                    assertThat(heard).containsExactly("Push transaction rolled back", "closed");
+                });
+                assertThat(heard.subList(2, heard.size())).containsExactly("pushed kept", "closed");
+                assertThat(varde.admin().topic("tx.demo").stats().ready()).isEqualTo(1L);
+            }
         }
     }
 

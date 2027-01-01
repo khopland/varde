@@ -206,8 +206,8 @@ public interface Task<T> {
      * }
      *
      * <p>In the same transaction, it runs the hooks given to {@link #onCommit} and pushes the tasks staged with {@link #push}. Call it
-     * last: nothing can be staged or saved after it, and the task's row stays locked until the transaction ends. Then return
-     * {@link Decision#success()}.
+     * last, once the other threads of the handler are done: nothing can be staged or saved after it, and the task's row stays
+     * locked until the transaction ends. Then return {@link Decision#success()}.
      *
      * <p>Once the transaction has committed, the task is done, whatever the handler returns or throws. If it rolls back, the task
      * goes on as if this had not been called, and the handler may try again. If it returns {@code success} without that, the

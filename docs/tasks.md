@@ -292,11 +292,13 @@ public void markPaid(Task<OrderPlaced> task, String chargeId) {
 }
 ```
 
-- **Call it last.** It runs the `task.onCommit` hooks and pushes the follow-up tasks in the same transaction. After it, the task
-  can stage and save nothing more. It locks the task's row, so end the transaction soon.
+- **Call it last,** once the other threads of the handler are done. It runs the `task.onCommit` hooks and pushes the follow-up
+  tasks in the same transaction. After it, the task can stage and save nothing more. It locks the task's row, so end the
+  transaction soon.
 - **Once the transaction has committed, the task is done**, whatever the handler does then. If it throws, Varde only logs that.
 - **If the transaction rolls back, the task is not done.** The handler can try again, or return another decision. If it returns
-  `success()` all the same, the attempt has failed, since its writes are gone.
+  `success()` all the same, the attempt has failed, since its writes are gone. The same goes for a transaction that commits, but
+  went back to a savepoint from before the call, as a nested transaction (`PROPAGATION_NESTED`) does when it rolls back.
 - **An attempt that has lost its task gets an exception**, which rolls your transaction back. Don't catch it.
 - **Without a transaction to join, it throws.** Spring's is found by itself. Elsewhere, set a `TransactionBinding` on the builder,
   or use `task.onCommit`.

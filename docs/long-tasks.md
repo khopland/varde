@@ -56,7 +56,10 @@ public Decision handle(Task<ImportFile> task) {
   and the follow-up tasks. So each chunk is written once, however the attempt ends. What is staged later waits for the next
   call, or for the task's success. An attempt that has lost its task gets an exception and writes nothing.
 - **With Spring**, or another `TransactionBinding`, call it inside your transaction instead: the cursor is then saved with
-  whatever your repositories write there.
+  whatever your repositories write there. If the transaction rolls back, or goes back to an earlier savepoint, the hooks and
+  follow-up tasks wait again for the next call or the task's success. Leave savepoints to Spring: Varde doesn't hear of one that
+  you go back to on the JDBC connection itself. The hooks and follow-up tasks saved since are then lost, and a task that
+  `task.complete()` had finished counts as completed but stays in the queue as running, until its node stops at the latest.
 - **`task.isShuttingDown()`** is true from when the node begins to shut down, so the handler can stop between two chunks. It has
   `shutdownDrainTimeout` for that. `later(Duration.ZERO)` uses up no attempt.
 - The cursor is any short text. Each call is a transaction that updates the task's row, so save every second or so, not for every row.

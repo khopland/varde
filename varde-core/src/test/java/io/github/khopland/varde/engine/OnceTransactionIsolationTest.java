@@ -21,6 +21,7 @@ import java.sql.Savepoint;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -40,6 +41,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -278,10 +281,9 @@ class OnceTransactionIsolationTest {
         CountDownLatch finished = new CountDownLatch(1);
         try (Varde varde = startNode("once-l4", task -> {
             try (ManualTx tx = beginTx()) {
-                Savepoint sp = tx.conn.setSavepoint("before-once");
+                Savepoint sp = tx.savepoint();
                 assertThat(task.once("charge", String.class, () -> "pay-" + runs.incrementAndGet())).isEqualTo("pay-1");
-                tx.conn.rollback(sp);
-                tx.partlyRolledBack = true;
+                tx.rollbackTo(sp);
                 tx.commit();
             }
             // The savepoint undid the DB write; the next call must re-run instead of returning a stale cached result
@@ -537,25 +539,208 @@ class OnceTransactionIsolationTest {
     @Test
     void aTaskWhoseEndWasRolledBackToASavepointRunsAgain() throws Exception {
         AtomicInteger runs = new AtomicInteger();
-        CountDownLatch again = new CountDownLatch(1);
-        try (Varde varde = startNode("mail", task -> {
-            if (runs.incrementAndGet() > 1) {
-                again.countDown();
-                return Decision.success();
+        List<String> heard = new CopyOnWriteArrayList<>();
+        TopicOptions retried = options().retryPolicy(RetryPolicy.exponential(Duration.ofMillis(1), Duration.ofMillis(1))).build();
+        try (Varde varde = started(node().internalTopic(InternalTopic.of("mail", TestDb.STRING, retried, task -> {
+            if (runs.incrementAndGet() == 1) {
+                task.onCommit(_ -> TopicScope.afterCompletion(committed -> heard.add("hook " + committed)));
+                try (ManualTx tx = beginTx()) {
+                    Savepoint before = tx.savepoint();
+                    task.complete();
+                    tx.rollbackTo(before);
+                    tx.commit();
+                }
             }
+            return Decision.success();
+        })).build())) {
+            varde.push(draft("mail", "k"));
+            assertThat(outcomes.poll(10, TimeUnit.SECONDS)).isInstanceOfSatisfying(TaskEvent.Retried.class,
+                retry -> assertThat(retry.error()).hasMessageContaining("went back to a savepoint"));
+            assertThat(outcomes.poll(10, TimeUnit.SECONDS)).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(runs).hasValue(2);
+            assertThat(heard).containsExactly("hook false");
+            assertThat(query("SELECT count(*) FROM varde.run_queue")).isZero();
+        }
+    }
+
+    /** What the handler and its hook push is written when the task succeeds, once and in the order it was pushed. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void whatASavedCursorWroteIsWrittenLaterIfItIsUndone(boolean toASavepoint) throws Exception {
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
             try (ManualTx tx = beginTx()) {
-                Savepoint before = tx.conn.setSavepoint();
+                Savepoint before = tx.savepoint();
+                for (String chunk : List.of("1", "2")) {
+                    task.push(draft("next", "handler " + chunk));
+                    task.onCommit(_ -> task.push(draft("next", "hook " + chunk)));
+                    task.saveCursor(chunk);
+                }
+                if (toASavepoint) {
+                    tx.rollbackTo(before);
+                    tx.commit();
+                } else {
+                    tx.rollback();
+                }
+            }
+            assertThat(announced).isEmpty();
+            assertThat(openPushes).as("what the handler pushed waits").hasValue(2);
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(announced).containsExactly("handler 1", "handler 2", "hook 1", "hook 2");
+        assertThat(query(NEXT)).isEqualTo(4);
+        assertThat(openPushes).hasValue(0);
+    }
+
+    /** That save has not written it, so it must not take it for written either. */
+    @Test
+    void whatIsPutBackWhileAnotherThreadSavesIsNotLost() throws Exception {
+        List<String> hooks = new CopyOnWriteArrayList<>();
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            CountDownLatch otherSaves = new CountDownLatch(1);
+            CountDownLatch putBack = new CountDownLatch(1);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread other = Thread.ofPlatform().daemon().unstarted(() -> {
+                try {
+                    task.onCommit(_ -> {
+                        hooks.add("other");
+                        otherSaves.countDown();
+                        assertThat(await(putBack)).isTrue();
+                    });
+                    task.saveCursor("other");
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            });
+            try (ManualTx tx = beginTx()) {
+                task.push(draft("next", "first"));
+                task.onCommit(_ -> hooks.add("first"));
+                task.saveCursor("first");
+                other.start(); // and waits for the task's row
+                tx.conn.rollback();
+                assertThat(await(otherSaves)).isTrue();
+                tx.finish(false);
+            }
+            putBack.countDown();
+            assertThat(other.join(Duration.ofSeconds(10))).isTrue();
+            assertThat(failure.get()).isNull();
+            assertThat(announced).isEmpty();
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(hooks).containsExactly("first", "other", "first");
+        assertThat(announced).containsExactly("first");
+        assertThat(query(NEXT)).isEqualTo(1);
+        assertThat(openPushes).hasValue(0);
+    }
+
+    /** It waits for the task's row, which the other transaction has, and gets what that one puts back. */
+    @Test
+    void theEndOfATaskHasWhatIsPutBackWhileItWaits() throws Exception {
+        List<String> hooks = new CopyOnWriteArrayList<>();
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            Completer completer = new Completer(task);
+            try (ManualTx tx = beginTx()) {
+                task.push(draft("next", "first"));
+                task.onCommit(_ -> hooks.add("first"));
+                task.saveCursor("first");
+                completer.thread.start();
+                TestDb.await(() -> query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                    + " AND wait_event_type = 'Lock'") == 1);
+                tx.finish(false);
+                tx.conn.rollback();
+            }
+            completer.join();
+            return Decision.success();
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(hooks).containsExactly("first", "first");
+        assertThat(announced).containsExactly("first");
+        assertThat(query(NEXT)).isEqualTo(1);
+        assertThat(openPushes).hasValue(0);
+    }
+
+    /** Then the end of the task has been written, and nothing comes after it. */
+    @Test
+    void whatIsPutBackTooLateIsNotLostInSilence() throws Exception {
+        CountDownLatch completes = new CountDownLatch(1);
+        CountDownLatch putBack = new CountDownLatch(1);
+        try (CapturedLog log = new CapturedLog()) {
+            TaskEvent.Outcome outcome = outcomeOf(task -> {
+                Completer completer = new Completer(task);
+                try (ManualTx tx = beginTx()) {
+                    task.push(draft("next", "first"));
+                    task.saveCursor("first");
+                    task.onCommit(_ -> {
+                        completes.countDown();
+                        assertThat(await(putBack)).isTrue();
+                    });
+                    completer.thread.start();
+                    tx.conn.rollback();
+                    assertThat(await(completes)).isTrue();
+                    tx.finish(false);
+                }
+                putBack.countDown();
+                completer.join();
+                return Decision.success();
+            });
+            assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(log.text()).contains("is done without 0 of its commit hooks and 1 of its follow-up pushes");
+        }
+        TestDb.await(() -> openPushes.get() == 0);
+    }
+
+    /** Another thread of the handler that finishes the task, in a transaction of its own. */
+    private final class Completer {
+        private final AtomicReference<Throwable> failure = new AtomicReference<>();
+        private final Thread thread;
+
+        Completer(Task<String> task) {
+            thread = Thread.ofPlatform().daemon().unstarted(() -> {
+                try (ManualTx tx = beginTx()) {
+                    task.complete();
+                    tx.commit();
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            });
+        }
+
+        void join() throws InterruptedException {
+            assertThat(thread.join(Duration.ofSeconds(10))).isTrue();
+            assertThat(failure.get()).isNull();
+        }
+    }
+
+    private static boolean await(CountDownLatch latch) {
+        try {
+            return latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** The same transaction can still finish the task, with what went back to waiting. */
+    @Test
+    void aTaskCanFinishInTheTransactionThatWentBackToASavepoint() throws Exception {
+        TaskEvent.Outcome outcome = outcomeOf(task -> {
+            try (ManualTx tx = beginTx()) {
+                task.push(draft("next", "kept"));
+                task.saveCursor("1");
+                Savepoint before = tx.savepoint();
+                task.push(draft("next", "again"));
                 task.complete();
-                tx.conn.rollback(before);
-                tx.partlyRolledBack = true;
+                tx.rollbackTo(before);
+                assertThat(openPushes).hasValue(2);
+                task.complete();
                 tx.commit();
             }
             return Decision.success();
-        })) {
-            varde.push(draft("mail", "k"));
-            assertThat(again.await(10, TimeUnit.SECONDS)).isTrue();
-            TestDb.await(() -> query("SELECT count(*) FROM varde.run_queue") == 0);
-        }
+        });
+        assertThat(outcome).isInstanceOf(TaskEvent.Completed.class);
+        assertThat(announced).containsExactly("kept", "again");
+        assertThat(query(NEXT)).isEqualTo(2);
+        assertThat(openPushes).hasValue(0);
     }
 
     /** That is what wakes a worker for it. */
@@ -655,7 +840,7 @@ class OnceTransactionIsolationTest {
                 return decision;
             });
             assertThat(outcome).isInstanceOfSatisfying(TaskEvent.DeadLettered.class, dead -> assertThat(dead.error())
-                .hasMessageContaining(decision instanceof Decision.Success ? "did not commit, so the task is not done" : "own"));
+                .hasMessageContaining(decision instanceof Decision.Success ? "did not commit, or went back to a savepoint" : "own"));
         }
     }
 
@@ -801,7 +986,7 @@ class OnceTransactionIsolationTest {
     private final class ManualTx implements TransactionBinding.ActiveTransaction, AutoCloseable {
         final Connection conn;
         final List<Consumer<Boolean>> callbacks = new ArrayList<>();
-        boolean partlyRolledBack;
+        final Map<Savepoint, Integer> savepoints = new HashMap<>();
         boolean finished;
 
         ManualTx(Connection conn) {
@@ -827,9 +1012,18 @@ class OnceTransactionIsolationTest {
             callbacks.add(action);
         }
 
-        @Override
-        public boolean rolledBackPartly() {
-            return partlyRolledBack;
+        Savepoint savepoint() throws SQLException {
+            Savepoint savepoint = conn.setSavepoint();
+            savepoints.put(savepoint, callbacks.size());
+            return savepoint;
+        }
+
+        void rollbackTo(Savepoint savepoint) throws SQLException {
+            conn.rollback(savepoint);
+            List<Consumer<Boolean>> undone = callbacks.subList(savepoints.get(savepoint), callbacks.size());
+            List<Consumer<Boolean>> lastFirst = List.copyOf(undone).reversed();
+            undone.clear();
+            lastFirst.forEach(c -> c.accept(false));
         }
 
         void commit() throws SQLException {
@@ -846,7 +1040,7 @@ class OnceTransactionIsolationTest {
             if (!finished) {
                 finished = true;
                 boundTx.remove();
-                callbacks.forEach(c -> c.accept(committed));
+                (committed ? callbacks : callbacks.reversed()).forEach(c -> c.accept(committed));
             }
         }
 

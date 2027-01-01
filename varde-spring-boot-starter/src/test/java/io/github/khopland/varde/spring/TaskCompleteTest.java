@@ -25,7 +25,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +35,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -60,12 +61,13 @@ class TaskCompleteTest {
     private final List<TaskEvent> events = new CopyOnWriteArrayList<>();
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
+    private SpringTransactionBinding binding;
 
     @RegisterExtension
     final VardeExtension ext = VardeExtension.create().manualProcessing().configure(this::configure);
 
     private void configure(Varde.Builder varde) {
-        varde.transactionBinding(() -> new SpringTransactionBinding(ext.dataSource()).current())
+        varde.transactionBinding(() -> binding.current())
             .observer(new VardeObserver() {
                 @Override
                 public void onEvent(TaskEvent event) {
@@ -98,6 +100,7 @@ class TaskCompleteTest {
     @BeforeEach
     void createTable() {
         jdbc = new JdbcTemplate(ext.dataSource());
+        binding = new SpringTransactionBinding(ext.dataSource());
         tx = new TransactionTemplate(new DataSourceTransactionManager(ext.dataSource()));
         jdbc.execute("CREATE TABLE payment (key text NOT NULL, how text NOT NULL)");
     }
@@ -142,7 +145,7 @@ class TaskCompleteTest {
 
     @Test
     void theTaskIsDoneWhenTheTransactionCommits() {
-        List<Integer> left = new ArrayList<>();
+        List<Integer> left = new CopyOnWriteArrayList<>();
         body.set(task -> {
             write(task);
             left.add(jdbc.queryForObject("SELECT count(*) FROM varde.run_queue WHERE task_id = ?", Integer.class, task.id()));
@@ -341,18 +344,27 @@ class TaskCompleteTest {
         assertDoneOnce("a");
     }
 
+    private TransactionTemplate nested() {
+        TransactionTemplate nested = new TransactionTemplate(tx.getTransactionManager());
+        nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+        return nested;
+    }
+
+    private long completed() {
+        return events.stream().filter(e -> e instanceof TaskEvent.Completed done && done.run().topic().equals(PAY.name())).count();
+    }
+
     /** Going back to a savepoint brings the task's row back, in a transaction that commits. */
     @Test
     void aTaskWhoseCompletionWasUndoneByASavepointRunsAgain() {
-        TransactionTemplate nested = new TransactionTemplate(tx.getTransactionManager());
-        nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
         List<Integer> attempts = new CopyOnWriteArrayList<>();
         body.set(task -> {
             attempts.add(task.claimToken());
-            tx.executeWithoutResult(_ -> nested.executeWithoutResult(status -> {
+            tx.executeWithoutResult(_ -> nested().executeWithoutResult(status -> {
                 stage(task);
                 task.complete();
                 if (attempts.size() == 1) {
+                    assertThat(completed()).isZero();
                     status.setRollbackOnly();
                 }
             }));
@@ -360,6 +372,63 @@ class TaskCompleteTest {
         });
         run(PAY, "a");
         assertThat(attempts).containsExactly(1, 2);
+        assertDoneOnce("a");
+        assertThat(completed()).as("only the attempt whose completion was kept").isEqualTo(1);
+        assertThat(events).noneMatch(TaskEvent.LostClaim.class::isInstance);
+    }
+
+    /** The cursor and the follow-up are gone with the savepoint, but the handler goes on and succeeds. */
+    @Test
+    void aFollowUpThatASavepointUndidIsPushedWhenTheTaskSucceeds() {
+        body.set(task -> {
+            tx.executeWithoutResult(_ -> nested().executeWithoutResult(status -> {
+                stage(task);
+                task.saveCursor("1");
+                status.setRollbackOnly();
+            }));
+            jdbc.update("INSERT INTO payment VALUES (?, 'handler')", task.identifier());
+            return Decision.success();
+        });
+        run(PAY, "a");
+        assertDoneOnce("a");
+    }
+
+    /** Whether all of it or a part rolls back. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void followUpsThatWereUndoneAreStillPushedInOrder(boolean toASavepoint) {
+        body.set(task -> {
+            tx.executeWithoutResult(all -> (toASavepoint ? nested() : tx).executeWithoutResult(part -> {
+                for (String chunk : List.of("1", "2", "3")) {
+                    task.push(NEXT, chunk, "x");
+                    task.saveCursor(chunk);
+                }
+                (toASavepoint ? part : all).setRollbackOnly();
+            }));
+            return Decision.success();
+        });
+        run(PAY, "a");
+        assertThat(events.stream().filter(TaskEvent.Pushed.class::isInstance).map(TaskEvent.Pushed.class::cast)
+            .filter(pushed -> pushed.topic().equals(NEXT.name())).map(TaskEvent.Pushed::identifier)).containsExactly("1", "2", "3");
+    }
+
+    /** What was saved before the savepoint is kept, and must not be written again. */
+    @Test
+    void whatWasSavedBeforeTheSavepointIsWrittenOnce() {
+        body.set(task -> {
+            tx.executeWithoutResult(_ -> {
+                stage(task);
+                task.saveCursor("1");
+                nested().executeWithoutResult(status -> {
+                    jdbc.update("INSERT INTO payment VALUES (?, 'undone')", task.identifier());
+                    assertThat(task.once("step", String.class, () -> "undone")).isEqualTo("undone");
+                    status.setRollbackOnly();
+                });
+                assertThat(task.once("step", String.class, () -> "again")).isEqualTo("again");
+            });
+            return Decision.success();
+        });
+        run(PAY, "a");
         assertDoneOnce("a");
     }
 

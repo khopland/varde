@@ -34,23 +34,20 @@ public interface TransactionBinding {
          */
         default void release(Connection connection) {}
 
-        /** Registers an action to run only after the transaction commits. */
+        /** Registers an action to run only after the transaction commits, unless it goes back to an earlier savepoint. */
         void afterCommit(Runnable action);
 
         /**
          * Registers an action to run when the transaction completes, receiving {@code true} if the
          * transaction committed or {@code false} if it rolled back (or outcome is unknown).
+         *
+         * <p>An action whose part of the transaction is undone, since that goes back to a savepoint from before the action was
+         * registered, gets {@code false} then and there, and is done with. What Varde wrote in that part is gone although the
+         * transaction commits, and it would otherwise take the write for saved: a follow-up task would be lost. Actions that get
+         * {@code false} run in reverse order, the last one first.
          */
         default void afterCompletion(Consumer<Boolean> action) {
             afterCommit(() -> action.accept(true));
-        }
-
-        /**
-         * Whether the transaction has gone back to a savepoint since the first action was registered. Then some of what Varde
-         * wrote in it may be undone, although it commits.
-         */
-        default boolean rolledBackPartly() {
-            return false;
         }
     }
 }

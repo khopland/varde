@@ -37,12 +37,13 @@ schema; the release's section says what changed and what to do about it.
 
 ### Changed
 
+- **Breaking:** `TransactionBinding.ActiveTransaction.rolledBackPartly()` is gone. A binding of your own, for a framework with
+  savepoints, tells the actions of `afterCompletion` instead that their part of the transaction is undone. See
+  [Other frameworks](docs/configuration.md#other-frameworks).
 - **Breaking:** `VardeAdmin.checkDecode` takes a `SelectorScope` first, as `count`, `preview` and `query` do: the old
   `checkDecode(selector)` is `checkDecode(SelectorScope.DEAD_LETTER, selector)`. The admin API's
   `POST /topics/{topic}/dead-letters/decode-check` is now `POST /topics/{topic}/decode-check`, with a `scope` in the body, and
   checks 50 tasks unless `limit` says otherwise.
-- `reviveWithPayload(taskId, contentType, payload)`, the admin API and the dashboard also refuse a payload that the topic's
-  handler can't read on a node that has the handler but does not run it, such as a producer-only one.
 - **Breaking:** `varde-junit`: `TestTask` refuses what the engine refuses. `saveCursor`, `once`, `complete` and `onCommit` throw
   in a commit hook, `signal` throws for a signal of another topic (unless the task is on topic `test`, as one made without a topic
   is), and `once` throws for a blank step name, a step inside itself, and a type that no codec of `withCodecs` knows. Neither the
@@ -95,6 +96,15 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- A follow-up task was lost if `task.saveCursor` had written it in the handler's transaction, and that went back to an earlier
+  savepoint before it committed. Spring does so when a nested transaction (`PROPAGATION_NESTED`) rolls back. The follow-ups and
+  `task.onCommit` hooks now wait again for the next save or the task's success.
+- After a `task.complete()` that a savepoint had undone, observers and metrics counted the task as completed, and then it ran
+  again. It is now a failed attempt, as after a full rollback. A step of `task.once` that a savepoint undid can run again in the
+  same transaction, and a push that one undid no longer counts as pushed.
+- What a `task.onCommit` hook pushed in a `task.saveCursor` was pushed twice if the handler's transaction rolled back.
+- A hook or follow-up task was lost if one thread of a handler saved a cursor while the transaction in which another thread had
+  saved one rolled back.
 - An extension whose `onConcurrencyOverrideChanged` listener failed with a `LinkageError`, such as a missing class, ended the
   heartbeats of its node. The node then lost its lease and ran nothing until it was restarted. The failure is now logged like
   any other. The same goes for the timers of `PoolBackpressure` and `AdaptiveConcurrency`, which had stopped just as quietly, and

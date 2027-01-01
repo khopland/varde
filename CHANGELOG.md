@@ -41,7 +41,8 @@ schema; the release's section says what changed and what to do about it.
   `TaskSelector` already is: `VardeAdmin.NodeInfo` is `NodeInfo`, and so on. `VardeAdmin.Outcome` is
   now `TaskOutcome`. Change the imports; nothing else about them is different.
 - **Breaking:** the settings `varde.metrics.queue-backoff-factor` and `varde.metrics.queue-max-refresh-interval` are gone, and
-  `backoffFactor` and `maxRefreshInterval` of `VardeQueueMetrics.Builder` with them. Queue gauges always do what the defaults did.
+  `backoffFactor` and `maxRefreshInterval` of `VardeQueueMetrics.Builder` with them, as are `DEFAULT_BACKOFF_FACTOR` and
+  `DEFAULT_MAX_REFRESH_INTERVAL` of `VardeQueueMetrics`. Queue gauges always do what the defaults did.
 - `varde-concurrency` is [experimental](README.md#experimental-modules), with its settings and `VardeConcurrencyMetrics`: it may
   change in any release, also after 1.0.
 - **Breaking:** `TransactionBinding.ActiveTransaction.rolledBackPartly()` is gone. A binding of your own, for a framework with

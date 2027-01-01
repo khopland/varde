@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.khopland.varde.Decision;
-import io.github.khopland.varde.Insertion;
 import io.github.khopland.varde.ManualTask;
 import io.github.khopland.varde.PushResult;
 import io.github.khopland.varde.TaskDraft;

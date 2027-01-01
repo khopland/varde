@@ -154,7 +154,7 @@ public final class VardeQueueMetrics implements MeterBinder, AutoCloseable {
         );
     }
 
-    /** Creates a builder with configurable query timeout and adaptive backoff. */
+    /** Creates a builder, for more than the refresh interval. */
     public static Builder builder(Varde varde) {
         return new Builder(varde);
     }

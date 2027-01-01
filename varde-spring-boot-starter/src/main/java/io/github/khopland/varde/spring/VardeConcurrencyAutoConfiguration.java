@@ -3,6 +3,7 @@ package io.github.khopland.varde.spring;
 import io.github.khopland.varde.concurrency.AdaptiveConcurrency;
 import io.github.khopland.varde.concurrency.PoolBackpressure;
 
+import org.jetbrains.annotations.ApiStatus;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -17,6 +18,7 @@ import org.springframework.core.annotation.Order;
  * {@link PoolBackpressure} when {@code varde.pool-backpressure.enabled=true} and
  * {@link AdaptiveConcurrency} when {@code varde.concurrency.enabled=true}.
  */
+@ApiStatus.Experimental
 @AutoConfiguration(before = VardeAutoConfiguration.class)
 @ConditionalOnClass({AdaptiveConcurrency.class, PoolBackpressure.class})
 @ConditionalOnProperty(prefix = "varde", name = "enabled", havingValue = "true", matchIfMissing = true)

@@ -180,8 +180,7 @@ final class TopicWorker<T> {
     /** Fair-share per-node ceiling from a cluster-wide cap across {@code liveNodes} nodes. */
     static int fairShare(int globalMax, int liveNodes, int nodeRank) {
         int count = Math.max(1, liveNodes);
-        int rank = Math.clamp(nodeRank, 0, count - 1);
-        return globalMax / count + (rank < globalMax % count ? 1 : 0);
+        return globalMax / count + (nodeRank < globalMax % count ? 1 : 0);
     }
 
     /**
@@ -190,39 +189,28 @@ final class TopicWorker<T> {
      * @return {@code true} if the followed override (or live-node share for a {@code globalMax} override) changed
      */
     boolean applyOverride(@Nullable ConcurrencyOverride override, int liveNodes, int nodeRank) {
-        int safeNodes = Math.max(1, liveNodes);
-        int safeRank = Math.clamp(nodeRank, 0, safeNodes - 1);
         ConcurrencyOverride previous = this.runtimeOverride;
         int previousNodes = this.liveNodes;
         int previousRank = this.nodeRank;
         this.runtimeOverride = override;
-        this.liveNodes = safeNodes;
-        this.nodeRank = safeRank;
+        this.liveNodes = liveNodes;
+        this.nodeRank = nodeRank;
 
         boolean overrideChanged = !Objects.equals(previous, override)
             || (override != null && override.globalMax() != null
-                && (previousNodes != safeNodes || previousRank != safeRank));
+                && (previousNodes != liveNodes || previousRank != nodeRank));
 
         int perNodeCap = override != null && override.perNode() != null ? override.perNode() : options.concurrency();
         int newConcurrency = override != null && override.globalMax() != null
-            ? Math.max(1, Math.min(perNodeCap, fairShare(override.globalMax(), safeNodes, safeRank)))
+            ? Math.max(1, Math.min(perNodeCap, fairShare(override.globalMax(), liveNodes, nodeRank)))
             : perNodeCap;
         int newBatchSize = override != null && override.batchSize() != null ? override.batchSize() : options.batchSize();
 
         if ((newConcurrency == concurrency && newBatchSize == batchSize) || isStopping()) {
             return overrideChanged;
         }
-        if (newConcurrency != concurrency && newBatchSize != batchSize) {
-            VardeEngine.log.info(
-                "Topic {} runs up to {} at once (batch size {}) on this node from now on, instead of {} (batch size {})",
-                topic, newConcurrency, newBatchSize, concurrency, batchSize);
-        } else if (newConcurrency != concurrency) {
-            VardeEngine.log.info("Topic {} runs up to {} at once on this node from now on, instead of {}",
-                topic, newConcurrency, concurrency);
-        } else {
-            VardeEngine.log.info("Topic {} claims up to {} per batch on this node from now on, instead of {}",
-                topic, newBatchSize, batchSize);
-        }
+        VardeEngine.log.info("Topic {} runs up to {} at once (batch size {}) on this node from now on, instead of {} (batch size {})",
+            topic, newConcurrency, newBatchSize, concurrency, batchSize);
         lock.lock();
         try {
             lowered |= newConcurrency < concurrency || newBatchSize != batchSize;
@@ -233,7 +221,7 @@ final class TopicWorker<T> {
         } finally {
             lock.unlock();
         }
-        return overrideChanged;
+        return true; // or else the limits would be the same
     }
 
     void stop() {

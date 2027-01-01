@@ -11,10 +11,9 @@ import io.github.khopland.varde.VardeAdmin.ConcurrencyOverride;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ClaimContext;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
-import io.github.khopland.varde.extension.ClaimGate;
 import io.github.khopland.varde.extension.InternalTopic;
-import io.github.khopland.varde.extension.TopicExtension;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -324,24 +323,66 @@ class ConcurrencyTest {
         }
     }
 
+    /** One slot runs all that the topic may, and smaller batches leave room for more slots. */
+    @Test
+    void oldTasksCountAlsoWhenOnlyTheBatchesGetSmaller() {
+        try (VardeEngine varde = start(untilFree(options(4, 4)), builder -> builder.observer(observer))) {
+            push(varde, 12);
+            await("a full slot", () -> runs.size() == 4);
+            int before = claims.size();
+            varde.admin().topic("mail").setConcurrency(s -> s.batchSize(2));
+            await("the new batch size", () -> batchSize(varde) == 2);
+            free.add(tasksOf(0).getFirst());
+            await("the next claim", () -> claims.size() > before);
+            assertThat(claims.get(before)).as("beside the three old ones").isEqualTo(1);
+            await("the rest", () -> {
+                free.addAll(runs);
+                return unfinished(varde) == 0;
+            });
+        }
+    }
+
+    /** With heartbeats so far apart that only the test says what the worker is to follow. */
+    private VardeEngine startAlone(TopicOptions options) {
+        return start(InternalTopic.of("mail", TestDb.STRING, options, _ -> work()),
+            builder -> builder.heartbeatInterval(Duration.ofMinutes(1)).nodeLease(Duration.ofMinutes(5)));
+    }
+
+    @Test
+    void saysWhetherWhatItFollowsHasChanged() {
+        ConcurrencyOverride share = ConcurrencyOverride.builder("mail", Instant.now()).globalMax(5).build();
+        ConcurrencyOverride own = ConcurrencyOverride.builder("mail", Instant.now()).perNode(5).build();
+        try (VardeEngine varde = startAlone(options(8, 1))) {
+            TopicWorker<?> worker = varde.workers.values().iterator().next();
+            assertThat(worker.applyOverride(null, 3, 1)).as("no limit to share").isFalse();
+            assertThat(worker.applyOverride(share, 3, 1)).isTrue();
+            assertThat(worker.concurrency()).isEqualTo(2);
+            assertThat(worker.applyOverride(share, 3, 1)).as("nothing new").isFalse();
+            assertThat(worker.applyOverride(share, 3, 0)).as("another rank, same share").isTrue();
+            assertThat(worker.applyOverride(share, 4, 0)).as("another node, same share").isTrue();
+            assertThat(worker.concurrency()).isEqualTo(2);
+            assertThat(worker.applyOverride(share, 1, 0)).as("alone").isTrue();
+            assertThat(worker.concurrency()).isEqualTo(5);
+            assertThat(worker.applyOverride(own, 1, 0)).as("another limit, same concurrency").isTrue();
+            assertThat(worker.applyOverride(own, 2, 1)).as("no limit to share").isFalse();
+            assertThat(worker.applyOverride(null, 2, 1)).isTrue();
+            assertThat(worker.concurrency()).isEqualTo(8);
+        }
+    }
+
     @Test
     void aSlotThatTheLimitLeavesNothingWaitsAndDoesNotCount() {
-        TopicExtension closed = new TopicExtension() {
-            @Override
-            public String name() {
-                return "closed";
-            }
-
-            @Override
-            public ClaimGate claimGate(String topic, TopicOptions options) {
-                return _ -> ClaimGate.ClaimPermit.defer(Duration.ofHours(1));
-            }
-        };
+        ClosedGate closed = new ClosedGate();
         try (VardeEngine varde = start(untilFree(options(2, 1)), builder -> builder.extension(closed))) {
             TopicWorker<?> worker = varde.workers.values().iterator().next();
             await("the gate", () -> worker.gatedUntil().isPresent());
             varde.admin().topic("mail").setConcurrency(1);
             await("the new limit", () -> concurrency(varde) == 1);
+            for (int i = 0; i < 3; i++) { // so that the other slot has looked as well
+                int before = closed.asked.get();
+                worker.wakeAll();
+                await("the slot in use asks again", () -> closed.asked.get() > before);
+            }
             await("the gate, which holds back the only slot in use", () -> worker.gatedUntil().isPresent());
             await("both slots sleep", () -> !worker.isBusy());
         }

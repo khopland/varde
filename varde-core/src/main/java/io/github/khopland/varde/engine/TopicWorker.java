@@ -249,10 +249,6 @@ final class TopicWorker<T> {
         return !stopping && engine.mayClaim();
     }
 
-    PayloadCodec<T> codec() {
-        return runner.codec();
-    }
-
     boolean hasContexts() {
         return !contexts.isEmpty();
     }

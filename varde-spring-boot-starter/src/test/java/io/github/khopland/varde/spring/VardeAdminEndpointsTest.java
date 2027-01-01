@@ -556,13 +556,17 @@ class VardeAdminEndpointsTest {
                     .filter(t -> t.taskId() == id).findFirst().orElseThrow();
                 String edited = dead.contentType().equals("json") ? "\"edited\"" : "edited";
 
-                mvc.perform(post("/varde/admin/topics/dlq-audit-demo/dead-letters/decode-check")
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"identifier\":\"edit-1\"}"))
+                mvc.perform(post("/varde/admin/topics/dlq-audit-demo/decode-check")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"scope\":\"DEAD_LETTER\",\"identifier\":\"edit-1\"}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$[0].taskId").value(id))
                     .andExpect(jsonPath("$[0].error").doesNotExist());
-                mvc.perform(post("/varde/admin/topics/nobody-runs-it/dead-letters/decode-check"))
+                mvc.perform(post("/varde/admin/topics/nobody-runs-it/decode-check")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"scope\":\"QUEUE\"}"))
                     .andExpect(status().isConflict());
+                mvc.perform(post("/varde/admin/topics/dlq-audit-demo/decode-check")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isBadRequest());
 
                 String body = "{\"contentType\":\"" + dead.contentType() + "\",\"payload\":"
                     + tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(edited) + "}";

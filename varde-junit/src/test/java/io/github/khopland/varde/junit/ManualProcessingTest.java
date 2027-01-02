@@ -152,6 +152,17 @@ class ManualProcessingTest {
         assertThat(handled).containsExactly("flaky:0", "flaky:1");
     }
 
+    /** Or else the claim goes on after the task it got last. Only for a tenth of a second, so a slow machine may need some tries. */
+    @Test
+    void aStepFindsARetryThatIsDueAlthoughAClaimHasPassedIt() {
+        for (int i = 0; i < 10; i++) {
+            ext.varde().push(TaskDraft.of(FLAKY_TOPIC, "k" + i, "x"));
+            assertThat(ext.tester().step(FLAKY_TOPIC)).as("the first attempt").isEqualTo(1);
+            ext.tester().advanceClock(Duration.ofMinutes(11));
+            assertThat(ext.tester().step(FLAKY_TOPIC)).as("the retry").isEqualTo(1);
+        }
+    }
+
     @Test
     void resetKeepsManualModeAndCanBeSwitchedOff() throws Exception {
         ext.varde().push(TaskDraft.of(UP_TOPIC, "a", "a"));

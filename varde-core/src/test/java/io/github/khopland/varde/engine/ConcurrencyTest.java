@@ -448,13 +448,9 @@ class ConcurrencyTest {
             await("the gate", () -> worker.gatedUntil().isPresent());
             varde.admin().topic("mail").setConcurrency(1);
             await("the new limit", () -> concurrency(varde) == 1);
-            for (int i = 0; i < 3; i++) { // so that the other slot has looked as well
-                int before = closed.asked.get();
-                worker.wakeAll();
-                await("the slot in use asks again", () -> closed.asked.get() > before);
-            }
-            await("the gate, which holds back the only slot in use", () -> worker.gatedUntil().isPresent());
-            await("both slots sleep", () -> !worker.isBusy());
+            worker.wakeAll();
+            await("both slots have looked, and sleep again", () -> !worker.isBusy());
+            assertThat(worker.gatedUntil()).as("the gate, which holds back the only slot in use").isPresent();
         }
     }
 

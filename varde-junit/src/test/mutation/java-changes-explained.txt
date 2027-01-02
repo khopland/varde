@@ -65,9 +65,6 @@ Committer.saveOnce: replaced Boolean return with True [caller.run(true, (conn, _
     Nobody looks at it.
 
 VardeEngine.announce: removed call to VardeEngine::startOver [startOver(id);]
-VardeEngine.announce: removed call to VardeEngine::startOver [startOver(id);] #2
-VardeEngine.startOver: removed call to TopicWorker::startOver [worker.startOver();]
-TopicWorker.startOver: removed call to Committer::startOver [committer.startOver();]
 Committer.commit: removed call to Committer::startOver [startOver();]
 Committer.commit: replaced boolean return with false [if (done.stream().anyMatch(task -> mayBeReadyAgain(task.decision))) {]
     The next claim that finds too little starts over by itself, a tenth of a second later.
@@ -268,6 +265,13 @@ FreezeGuard.free: changed conditional boundary [for (long quiet = 0; !stuck.awai
 
 FreezeGuard.free: removed call to Thread::interrupt [Thread.currentThread().interrupt();]
     A thread of its own, which nobody interrupts and which ends right after.
+
+EngineLifecycle.startNode: removed call to Optional::ifPresent [PoolInfo.hikariPool(config.dataSource()).ifPresent(pool -> {]
+    FreezeGuardTest notices it, but its node runs in a JVM of its own, without the change.
+
+VardeEngine.followUp: changed conditional boundary [settled.stream().filter(s -> s.followUp() > 0)]
+VardeEngine.followUp: replaced boolean return with true [settled.stream().filter(s -> s.followUp() > 0)]
+    A task without a follow-up has the topic 0 there, which announce leaves out as well.
 
 AdminCluster.queued: replaced boolean return with true [.filter(t -> t.state() == QueueState.ACTIVE).map(t -> new Claim(t.taskId(), t.claims())).toList());]
     Then it also asks for the progress of tasks that wait. The database knows none, as they have no node, so that is only one more query.

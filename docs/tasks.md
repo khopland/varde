@@ -147,7 +147,8 @@ nothing extra.
 
 With the Spring starter, a push joins the active `@Transactional`. A push from an `afterCommit` callback comes too late for
 that, so it commits by itself. This works for every transaction manager that is a bean; for any other, call
-`SpringTransactionBinding.watch(transactionManager)` once, or such a push may be lost. Without Spring, use
+`SpringTransactionBinding.watch(transactionManager)` once, or such a push may be lost. If a transaction of another manager runs
+inside the one on Varde's database, what Varde does there still commits or rolls back with the outer one. Without Spring, use
 `varde.on(connection)` (which has the same `push`, `replace`, `coalesce` and `draft` shortcuts) and call `afterCommit()` on it once you have committed. Without that call, workers find the tasks on
 their next poll. A `TransactionBinding` lets pushes join the transactions of
 [another framework](configuration.md#other-frameworks).

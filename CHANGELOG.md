@@ -154,6 +154,13 @@ schema; the release's section says what changed and what to do about it.
   caught the exception and went on. Such an attempt can now save no more, and its success counts as a failed attempt. The next one starts
   from what the database has. This also holds for a `@Transactional` method. A `TransactionBinding` of your own says so with the
   new `ActiveTransaction.isOutcomeUnknown()`: see [Other frameworks](docs/configuration.md#other-frameworks).
+- With two Spring transaction managers, a task could stay marked as running on a healthy node and never run again. It took a
+  `task.complete()` inside a transaction of the other manager, itself inside one on Varde's database that then rolled back. What
+  `task.saveCursor` had written there was lost likewise, with its hooks and follow-up tasks. Varde now waits for the transaction that
+  it has written in. A push from there is also announced once that one commits, and not before. This needs
+  `SpringTransactionBinding.watch(...)` for a manager that is not a Spring bean.
+- A cursor or `task.complete()` could be saved without its commit hooks and follow-up tasks. It took two threads of a handler that
+  saved at the same time, one of which went back to a savepoint, and a hook whose exception the handler then caught.
 - After a `task.complete()` that a savepoint had undone, observers and metrics counted the task as completed, and then it ran
   again. It is now a failed attempt, as after a full rollback. A step of `task.once` that a savepoint undid can run again in the
   same transaction, and a push that one undid no longer counts as pushed.

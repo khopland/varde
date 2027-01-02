@@ -24,7 +24,11 @@ final class TaskStaging<T> {
     record Staged(PushPath.Prepared push, VardeObserver.PushScope scope) {}
 
     /** What was staged, which a saved cursor has written: first what the handler did, then what the hooks did. */
-    record Written(List<CommitHook> hooks, List<Staged> staged, int stagedByHandler) {}
+    record Written(List<CommitHook> hooks, List<Staged> staged, int stagedByHandler) {
+        boolean isEmpty() {
+            return hooks.isEmpty() && staged.isEmpty();
+        }
+    }
 
     /** What {@code task.complete()} did, in a transaction that has committed. */
     record Completion(TaskStore.Settled settled, long nanos) {}
@@ -53,6 +57,8 @@ final class TaskStaging<T> {
     private final List<Staged> staged = new ArrayList<>(0);
     private int stagedByHandler = -1;
     private boolean saves;
+    /** How many transactions that have not ended have written something, which they put back if they roll back. */
+    private int unended;
     /** The save has begun to read what waits. What the end of another transaction puts back from then on is in {@link #later}. */
     private boolean reads;
     private final List<Written> later = new ArrayList<>(0);
@@ -79,6 +85,14 @@ final class TaskStaging<T> {
         return !hooks.isEmpty() || !staged.isEmpty();
     }
 
+    /**
+     * Whether a save may have hooks to run or something to push: what is staged now, and what the transaction of another thread
+     * puts back while this save waits for the task's row.
+     */
+    synchronized boolean mayHaveToWrite() {
+        return needsTransaction() || unended > 0;
+    }
+
     /** Before each attempt to commit: drops what commit hooks staged in an attempt that rolled back. */
     void beginCommit() {
         List<Staged> dropped;
@@ -100,6 +114,7 @@ final class TaskStaging<T> {
         hooks.clear();
         staged.clear();
         stagedByHandler = -1;
+        unended += written.isEmpty() ? 0 : 1;
         return written;
     }
 
@@ -125,6 +140,7 @@ final class TaskStaging<T> {
     /** What the transaction that the cursor was saved in did is undone. The hooks run again, and stage theirs anew. */
     void putBack(Written written) {
         synchronized (this) {
+            unended -= written.isEmpty() ? 0 : 1;
             if (reads) {
                 later.add(written);
             } else {
@@ -158,6 +174,9 @@ final class TaskStaging<T> {
     }
 
     void close(Written written) {
+        synchronized (this) {
+            unended -= written.isEmpty() ? 0 : 1;
+        }
         written.staged.forEach(s -> engine.pushes.close(s.scope, null));
     }
 

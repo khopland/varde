@@ -19,17 +19,23 @@ import io.github.khopland.varde.extension.ClaimContext;
 import io.github.khopland.varde.extension.ClaimContextRegistration;
 import io.github.khopland.varde.junit.Chaos;
 import io.github.khopland.varde.junit.CrashReport;
+import io.github.khopland.varde.junit.EmbeddedVardePostgres;
 import io.github.khopland.varde.junit.VardeAssertions;
 import io.github.khopland.varde.junit.VardeExtension;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +48,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** {@link Task#complete} finishes a task in the transaction that its handler has open. */
@@ -101,7 +108,9 @@ class TaskCompleteTest {
     void createTable() {
         jdbc = new JdbcTemplate(ext.dataSource());
         binding = new SpringTransactionBinding(ext.dataSource());
-        tx = new TransactionTemplate(new DataSourceTransactionManager(ext.dataSource()));
+        DataSourceTransactionManager manager = new DataSourceTransactionManager(ext.dataSource());
+        SpringTransactionBinding.watch(manager);
+        tx = new TransactionTemplate(manager);
         jdbc.execute("CREATE TABLE payment (key text NOT NULL, how text NOT NULL)");
     }
 
@@ -352,6 +361,140 @@ class TaskCompleteTest {
 
     private long completed() {
         return events.stream().filter(e -> e instanceof TaskEvent.Completed done && done.run().topic().equals(PAY.name())).count();
+    }
+
+    /** Runs {@code work} in a transaction of another manager on another database, as a method that writes an audit log might. */
+    private void inAnotherManagersTransaction(Consumer<TransactionStatus> work) {
+        try (EmbeddedVardePostgres.TestDatabase other = EmbeddedVardePostgres.createDatabase()) {
+            DataSourceTransactionManager audit = new DataSourceTransactionManager(other.dataSource());
+            SpringTransactionBinding.watch(audit);
+            new TransactionTemplate(audit).executeWithoutResult(work);
+        }
+    }
+
+    /** The task is written on the connection of the outer transaction, so the end of the inner one says nothing. */
+    @ParameterizedTest
+    @ValueSource(strings = {"complete", "saveCursor"})
+    void aSaveInsideTheTransactionOfAnotherManagerWaitsForItsOwnTransaction(String how) {
+        body.set(task -> {
+            boolean first = task.failures() == 0;
+            tx.executeWithoutResult(_ -> {
+                inAnotherManagersTransaction(_ -> {
+                    stage(task);
+                    if (how.equals("complete")) {
+                        task.complete();
+                    } else {
+                        task.saveCursor("1");
+                    }
+                });
+                if (first) {
+                    throw new IllegalStateException("the outer transaction rolls back");
+                }
+            });
+            return Decision.success();
+        });
+        run(PAY, "a");
+        assertDoneOnce("a");
+        assertThat(ext.tester().task(PAY, "a").failures()).isEqualTo(1);
+        assertThat(events).noneMatch(TaskEvent.LostClaim.class::isInstance);
+    }
+
+    /** Whatever the handler does about the rollback, what it has staged is not lost. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void whatWasSavedThereIsStagedAgainWhenItsOwnTransactionRollsBack(boolean toASavepoint) {
+        body.set(task -> {
+            tx.executeWithoutResult(all -> (toASavepoint ? nested() : tx).executeWithoutResult(part -> {
+                inAnotherManagersTransaction(_ -> {
+                    stage(task);
+                    task.saveCursor("1");
+                });
+                (toASavepoint ? part : all).setRollbackOnly();
+            }));
+            jdbc.update("INSERT INTO payment VALUES (?, 'handler')", task.identifier());
+            return Decision.success();
+        });
+        run(PAY, "a");
+        assertDoneOnce("a");
+    }
+
+    /** The other way round: the task is finished, whatever becomes of the inner transaction. */
+    @Test
+    void aTaskIsDoneAlthoughTheTransactionOfAnotherManagerInsideRollsBack() {
+        body.set(task -> {
+            tx.executeWithoutResult(_ -> inAnotherManagersTransaction(status -> {
+                stage(task);
+                task.complete();
+                status.setRollbackOnly();
+            }));
+            return Decision.success();
+        });
+        run(PAY, "a");
+        assertDoneOnce("a");
+        assertThat(ext.tester().task(PAY, "a").failures()).isZero();
+        assertThat(completed()).isEqualTo(1);
+    }
+
+    /**
+     * One thread's transaction goes back to a savepoint while another thread waits for the task's row. What the first had
+     * saved is then up to the second, whose hook fails.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"complete", "saveCursor"})
+    void aHookThatAnotherThreadPutBackFailsAndLeavesTheTaskAsItWas(String how) {
+        body.set(task -> {
+            AtomicInteger runs = new AtomicInteger();
+            task.push(NEXT, task.identifier(), "x");
+            task.onCommit(conn -> {
+                hook(conn, task.identifier());
+                if (runs.incrementAndGet() == 2) {
+                    throw new IllegalStateException("not now");
+                }
+            });
+            CompletableFuture<?> other = tx.execute(_ -> nested().execute(status -> {
+                task.saveCursor("1");
+                CompletableFuture<?> saves = CompletableFuture.runAsync(() -> tx.executeWithoutResult(_ -> {
+                    jdbc.update("INSERT INTO payment VALUES (?, 'handler')", task.identifier());
+                    assertThatThrownBy(() -> {
+                        if (how.equals("complete")) {
+                            task.complete();
+                        } else {
+                            task.saveCursor("2");
+                        }
+                    }).hasMessage("not now");
+                }));
+                awaitLockWait(saves);
+                status.setRollbackOnly();
+                return saves;
+            }));
+            Objects.requireNonNull(other).join();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM varde.run_queue WHERE task_id = ? AND system_meta ->> 'cursor' IS NULL",
+                Integer.class, task.id())).isEqualTo(1);
+            assertThat(payments(task.identifier())).containsExactly("handler");
+            return Decision.success();
+        });
+        run(PAY, "a");
+        assertDoneOnce("a");
+    }
+
+    /** On a connection of its own, since a transaction sees the same {@code pg_stat_activity} until it ends. */
+    private void awaitLockWait(CompletableFuture<?> waits) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            while (true) {
+                try (ResultSet rs = st.executeQuery("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                        + " AND datname = current_database()")) {
+                    if (rs.next() && rs.getInt(1) > 0) {
+                        return;
+                    }
+                }
+                assertThat(waits).as("waits for the row").isNotDone();
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                Thread.onSpinWait();
+            }
+        } catch (SQLException e) {
+            throw new AssertionError(e);
+        }
     }
 
     /** Going back to a savepoint brings the task's row back, in a transaction that commits. */

@@ -50,6 +50,42 @@ final class ScheduleStore {
           FROM varde.schedule
         """;
 
+    private static final String INSERT = """
+        INSERT INTO varde.schedule (
+            name, topic_name, identifier, cron_expr, interval_ms, zone_id,
+            content_type, payload, headers, paused, next_fire_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, false, ?, ?)
+        """;
+
+    private static final String INSERT_OR_UPDATE = INSERT + """
+        ON CONFLICT (name) DO UPDATE SET
+            topic_name   = EXCLUDED.topic_name,
+            identifier   = EXCLUDED.identifier,
+            cron_expr    = EXCLUDED.cron_expr,
+            interval_ms  = EXCLUDED.interval_ms,
+            zone_id      = EXCLUDED.zone_id,
+            content_type = EXCLUDED.content_type,
+            payload      = EXCLUDED.payload,
+            headers      = EXCLUDED.headers,
+            next_fire_at = CASE
+                WHEN varde.schedule.cron_expr IS NOT DISTINCT FROM EXCLUDED.cron_expr
+                 AND varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
+                 AND varde.schedule.zone_id = EXCLUDED.zone_id
+                THEN LEAST(varde.schedule.next_fire_at, EXCLUDED.next_fire_at)
+                ELSE EXCLUDED.next_fire_at
+            END,
+            phase_at     = CASE
+                WHEN varde.schedule.cron_expr IS NOT DISTINCT FROM EXCLUDED.cron_expr
+                 AND varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
+                 AND varde.schedule.zone_id = EXCLUDED.zone_id
+                THEN varde.schedule.phase_at
+            END,
+            updated_at   = CASE
+                WHEN varde.schedule.next_fire_at = 'epoch' THEN varde.schedule.updated_at
+                ELSE EXCLUDED.updated_at
+            END
+        """;
+
     private final DataSource dataSource;
     private final EncodedPusher pusher;
     private final Supplier<Duration> clockOffset;
@@ -80,65 +116,50 @@ final class ScheduleStore {
         String headersJson
     ) {
         ExtensionJdbc.inTransactionVoid(dataSource, "Failed to register schedule " + schedule.name(), conn -> {
-            // Lock first, then read the clock: a time that another node fires meanwhile is then over, not the next one
-            try (PreparedStatement lock = conn.prepareStatement(
-                "SELECT FROM varde.schedule WHERE name = ? FOR UPDATE")) {
-                lock.setString(1, schedule.name());
-                lock.execute();
-            }
-            Instant now = currentTime(conn);
-            Instant nextFire = VardeScheduler.computeNextFire(
-                schedule.cron(), schedule.interval(), schedule.zone(), now, null);
-            try (PreparedStatement ps = conn.prepareStatement("""
-                INSERT INTO varde.schedule (
-                    name, topic_name, identifier, cron_expr, interval_ms, zone_id,
-                    content_type, payload, headers, paused, next_fire_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, false, ?, ?)
-                ON CONFLICT (name) DO UPDATE SET
-                    topic_name   = EXCLUDED.topic_name,
-                    identifier   = EXCLUDED.identifier,
-                    cron_expr    = EXCLUDED.cron_expr,
-                    interval_ms  = EXCLUDED.interval_ms,
-                    zone_id      = EXCLUDED.zone_id,
-                    content_type = EXCLUDED.content_type,
-                    payload      = EXCLUDED.payload,
-                    headers      = EXCLUDED.headers,
-                    next_fire_at = CASE
-                        WHEN varde.schedule.cron_expr IS NOT DISTINCT FROM EXCLUDED.cron_expr
-                         AND varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
-                         AND varde.schedule.zone_id = EXCLUDED.zone_id
-                        THEN LEAST(varde.schedule.next_fire_at, EXCLUDED.next_fire_at)
-                        ELSE EXCLUDED.next_fire_at
-                    END,
-                    phase_at     = CASE
-                        WHEN varde.schedule.cron_expr IS NOT DISTINCT FROM EXCLUDED.cron_expr
-                         AND varde.schedule.interval_ms IS NOT DISTINCT FROM EXCLUDED.interval_ms
-                         AND varde.schedule.zone_id = EXCLUDED.zone_id
-                        THEN varde.schedule.phase_at
-                    END,
-                    updated_at   = CASE
-                        WHEN varde.schedule.next_fire_at = 'epoch' THEN varde.schedule.updated_at
-                        ELSE EXCLUDED.updated_at
-                    END
-                """)) {
-                ps.setString(1, schedule.name());
-                ps.setString(2, schedule.topicName());
-                ps.setString(3, schedule.identifier());
-                ps.setString(4, schedule.cron() != null ? schedule.cron().expression() : null);
-                if (schedule.interval() != null) {
-                    ps.setLong(5, schedule.interval().toMillis());
-                } else {
-                    ps.setNull(5, Types.BIGINT);
-                }
-                ps.setString(6, schedule.zone().getId());
-                ps.setString(7, contentType);
-                ps.setBytes(8, payloadBytes);
-                ps.setString(9, headersJson);
-                ps.setTimestamp(10, Timestamp.from(nextFire));
-                ps.setTimestamp(11, Timestamp.from(now));
-                ps.executeUpdate();
+            // Lock first, then read the clock: a time that another node fires meanwhile is then over, not the next one.
+            // A new schedule has no row to lock, so if another node adds it first, this starts over and locks that one
+            boolean written = false;
+            while (!written) {
+                written = write(conn, lock(conn, schedule.name()) ? INSERT_OR_UPDATE : INSERT + "ON CONFLICT (name) DO NOTHING",
+                    schedule, contentType, payloadBytes, headersJson);
             }
         });
+    }
+
+    private static boolean lock(Connection conn, String name) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM varde.schedule WHERE name = ? FOR UPDATE")) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private boolean write(
+        Connection conn, String sql, RecurringSchedule<?> schedule, String contentType, byte @Nullable [] payloadBytes,
+        String headersJson
+    ) throws SQLException {
+        Instant now = currentTime(conn);
+        Instant nextFire = VardeScheduler.computeNextFire(
+            schedule.cron(), schedule.interval(), schedule.zone(), now, null);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, schedule.name());
+            ps.setString(2, schedule.topicName());
+            ps.setString(3, schedule.identifier());
+            ps.setString(4, schedule.cron() != null ? schedule.cron().expression() : null);
+            if (schedule.interval() != null) {
+                ps.setLong(5, schedule.interval().toMillis());
+            } else {
+                ps.setNull(5, Types.BIGINT);
+            }
+            ps.setString(6, schedule.zone().getId());
+            ps.setString(7, contentType);
+            ps.setBytes(8, payloadBytes);
+            ps.setString(9, headersJson);
+            ps.setTimestamp(10, Timestamp.from(nextFire));
+            ps.setTimestamp(11, Timestamp.from(now));
+            return ps.executeUpdate() > 0;
+        }
     }
 
     int pruneExcept(Collection<String> activeScheduleNames) {

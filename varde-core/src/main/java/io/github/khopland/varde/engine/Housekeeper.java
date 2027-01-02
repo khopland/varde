@@ -229,7 +229,7 @@ final class Housekeeper {
             } while (batch.updated() == TopicStore.REALIGN_BATCH_SIZE && goOnAfterWhatIsDue());
         });
         attempt("Completing batches", this::completeBatches);
-        attempt("Finishing cancelled batches", this::cancelBatches);
+        attempt("Finishing cancelled batches", () -> cancelBatches(this::goOnAfterWhatIsDue));
         attempt("Purging finished tasks", () -> purge(this::goOnAfterWhatIsDue));
         if (first) {
             attempt("Deleting what is left of deleted topics", this::purgeDeletedTopics);
@@ -271,6 +271,10 @@ final class Housekeeper {
     }
 
     int cancelBatches() {
+        return cancelBatches(() -> !engine.isStopping());
+    }
+
+    private int cancelBatches(BooleanSupplier goOn) {
         int total = 0;
         int cancelled;
         do {
@@ -278,7 +282,7 @@ final class Housekeeper {
             engine.afterEffect(effect);
             cancelled = effect.tasks();
             total += cancelled;
-        } while (cancelled == BatchStore.CANCEL_LIMIT && !engine.isStopping());
+        } while (cancelled == BatchStore.CANCEL_LIMIT && goOn.getAsBoolean());
         return total;
     }
 

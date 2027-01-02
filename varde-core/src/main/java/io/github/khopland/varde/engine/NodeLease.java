@@ -255,11 +255,16 @@ final class NodeLease {
                 return;
             }
             boolean unfence;
+            boolean elected;
             synchronized (this) {
                 renewed(start);
+                elected = renewal.leader() && !leader;
                 leader = renewal.leader();
                 unfence = wasFenced || fenced;
                 fenced = false;
+            }
+            if (elected) {
+                engine.housekeeper.dueIn(Duration.ZERO); // the sweep that the last leader no longer does
             }
             if (unfence) { // too early: no other node had taken anything
                 suspectLost = true; // what finished meanwhile was not committed

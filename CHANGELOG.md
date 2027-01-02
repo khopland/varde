@@ -7,6 +7,8 @@ schema; the release's section says what changed and what to do about it.
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
 ### Added
 
 - `varde-tidemark`: helpers and Spring Boot 4 auto-configuration for using Varde with [Tidemark](https://github.com/khopland/tidemark)
@@ -1675,7 +1677,8 @@ Spring Boot 4 and Jackson 3.
 - `varde-ui`: an admin HTTP API and web dashboard for every `VardeAdmin` action.
 - `varde-bom`: a BOM that aligns the module versions.
 
-[Unreleased]: https://github.com/khopland/varde/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/khopland/varde/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/khopland/varde/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/khopland/varde/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/khopland/varde/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/khopland/varde/compare/v0.1.0...v0.2.0

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Varde Admin HTTP API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     Spring MVC REST API exposing `VardeAdmin` (and `RateLimitAdmin` when `varde-ratelimit` is on the classpath).
     Opt-in via `varde.admin.enabled=true`. Mounted at `varde.admin.path` (default `/varde/admin`).

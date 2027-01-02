@@ -28,7 +28,7 @@ Requires **Java 25**, **Postgres 15+** and, for the optional modules that use th
     <dependency>
       <groupId>io.github.khopland.varde</groupId>
       <artifactId>varde-bom</artifactId>
-      <version>0.4.0</version>
+      <version>0.5.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -46,7 +46,7 @@ Requires **Java 25**, **Postgres 15+** and, for the optional modules that use th
 Or with Gradle:
 
 ```kotlin
-implementation(platform("io.github.khopland.varde:varde-bom:0.4.0"))
+implementation(platform("io.github.khopland.varde:varde-bom:0.5.0"))
 implementation("io.github.khopland.varde:varde-spring-boot-starter")
 ```
 

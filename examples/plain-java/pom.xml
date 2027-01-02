@@ -12,7 +12,7 @@
   <properties>
     <maven.compiler.release>25</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <varde.version>0.4.0</varde.version>
+    <varde.version>0.5.0</varde.version>
   </properties>
 
   <dependencyManagement>

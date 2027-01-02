@@ -126,6 +126,10 @@ schema; the release's section says what changed and what to do about it.
 
   Only the locked task waits now.
 - Housekeeping no longer looks up to 50 times a second for a due task that is locked, but once.
+- The `onComplete` task of a batch came up to a minute late, not half a minute, if the node that does the housekeeping died right after
+  the last task of the batch had finished.
+- Retries and scheduled tasks no longer wait until housekeeping has cancelled the rest of a large batch whose canceller died: about 5
+  seconds for each 100,000 tasks.
 - A batch could complete without its `onComplete` task. It happened if the task's topic, which no running node handled, was deleted
   while the transaction that created the batch was still open. The deletion now waits for that transaction, and is then refused.
 - After a failover that lost the commit in which a node had stored new [settings of a topic](docs/tasks.md#options), the old ones

@@ -192,6 +192,32 @@ class HousekeeperTest {
         assertThat(count("task_outcome")).isZero();
     }
 
+    /** Nor until it has cancelled a large batch, whose canceller died halfway. */
+    @Test
+    void cancellingALargeBatchLetsWhatIsDueGoFirst() throws Exception {
+        long batch = TestDb.query(ds, "WITH b AS (INSERT INTO varde.task_batch (name, created_at, completed_at, state, total_count, "
+            + "pending_count) VALUES ('b', now(), now(), 3, 2001, 2001) RETURNING batch_id) SELECT batch_id FROM b");
+        queue(2 * BatchStore.CANCEL_LIMIT + 1, "batch_id", "" + batch);
+        queue(1, "stage", "2");
+        List<Long> leftToCancel = new CopyOnWriteArrayList<>();
+        VardeObserver observer = new VardeObserver() {
+            @Override
+            public void onHousekeep(int promoted, int expired, int requeued) {
+                try {
+                    leftToCancel.add(count("run_queue WHERE batch_id IS NOT NULL"));
+                } catch (SQLException e) {
+                    throw new AssertionError(e);
+                }
+            }
+        };
+        try (VardeEngine sweeper = (VardeEngine) node().nodeName("sweeper").observer(observer).build()) {
+            sweeper.housekeeper.sweep();
+        }
+        assertThat(leftToCancel).as("when it made the task ready").containsExactly(BatchStore.CANCEL_LIMIT + 1L);
+        assertThat(count("run_queue WHERE stage = 0")).isEqualTo(1);
+        assertThat(count("run_queue WHERE batch_id IS NOT NULL")).isZero();
+    }
+
     /** Only a node's first sweep removes what is left of deleted topics, so nothing else should end it. */
     @Test
     void aLongPurgeGoesOnWhenWhatIsDueFails() throws Exception {
@@ -360,6 +386,24 @@ class HousekeeperTest {
                 TestDb.await(() -> ticks(statements) > before);
             }
             assertThat(sweeps(statements)).isOne();
+        }
+    }
+
+    /** Otherwise what the last leader left, such as a batch to complete, waits for another half a minute. */
+    @Test
+    void aNodeLooksAtOnceWhenItBecomesTheLeader() throws Exception {
+        leaderThatDoesNothing();
+        List<String> statements = new CopyOnWriteArrayList<>();
+        try (VardeEngine follower = worker(statements)) {
+            TestDb.await(() -> sweeps(statements) == 1);
+            follower.lease.heartbeat();
+            long before = ticks(statements);
+            TestDb.update(ds, "UPDATE varde.node SET expires_at = now() WHERE id = 1");
+            long start = System.nanoTime();
+            follower.lease.heartbeat();
+            assertThat(follower.lease.isLeader()).isTrue();
+            TestDb.await(() -> ticks(statements) > before);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(15));
         }
     }
 

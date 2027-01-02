@@ -269,7 +269,7 @@ order preserved); chain multi-page loops by passing `prev.nextRunAt()` to `optio
 `admin.batches()` has `list(runningOnly, beforeBatchId, limit)` for [batches](tasks.md#batches), newest first, and `get(id)`
 for one with its counts. `cancel(id)` cancels the waiting members of a batch that has not completed, asks running ones to
 stop, and makes sure its `onComplete` task never runs. A batch completes in the transaction that finishes its last
-member; if a node dies between that and pushing `onComplete`, the housekeeper completes it within a minute. Maintenance
+member; if a node dies between that and pushing `onComplete`, the housekeeper completes it about half a minute later. Maintenance
 deletes batches that finished more than `batchRetention` (default 30 days) ago.
 
 ### Deleting a topic

@@ -29,6 +29,8 @@ final class JdbcProbe {
     volatile Hook after = Hook.NONE;
     volatile Hook onCommit = Hook.NONE;
     final AtomicInteger commits = new AtomicInteger();
+    /** The connection that a hook was last called for on this thread, so that the hook can break it. */
+    final ThreadLocal<Connection> connection = new ThreadLocal<>();
 
     DataSource wrap(DataSource delegate) {
         return proxy(DataSource.class, (method, args) -> {
@@ -56,6 +58,7 @@ final class JdbcProbe {
             if (!EXECUTE.contains(method.getName())) {
                 return invoke(delegate, method, args);
             }
+            connection.set(delegate.getConnection());
             before.on(sql);
             Object result = invoke(delegate, method, args);
             after.on(sql);

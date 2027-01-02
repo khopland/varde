@@ -250,6 +250,41 @@ class CommitterTest {
         }
     }
 
+    /** Another slot, of any topic, may lose the answer to its claim just as this one loses a race. */
+    @Test
+    void aLostRaceDoesNotHideTheLostClaimOfAnotherSlot() throws Exception {
+        AtomicReference<VardeEngine> ref = new AtomicReference<>();
+        AtomicBoolean fails = new AtomicBoolean();
+        AtomicBoolean otherFailed = new AtomicBoolean();
+        probe.before = sql -> {
+            if (HotPathTest.isClaim(sql) && fails.getAndSet(false)) {
+                throw new SQLException("duplicate key value violates unique constraint") {
+                    @Override
+                    public String getSQLState() {
+                        // While the slot finds out whether it was a race
+                        if (StackWalker.getInstance().walk(frames -> frames.anyMatch(f -> f.getMethodName().equals("lostRace")))) {
+                            ref.get().lease.suspectLost = true;
+                            otherFailed.set(true);
+                        }
+                        return "23505";
+                    }
+                };
+            }
+        };
+        try (VardeEngine varde = (VardeEngine) node(probe.wrap(ds), "race-and-loss", options(o -> o), _ -> {
+            ref.get().lease.suspectLost = false;
+            fails.set(true);
+            return Decision.success();
+        }).heartbeatInterval(HOUR).nodeLease(Duration.ofHours(3)).build()) {
+            ref.set(varde);
+            varde.start();
+            varde.push(draft("race-and-loss", "k"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(otherFailed).isTrue();
+            assertThat(varde.lease.suspectLost).isTrue();
+        }
+    }
+
     @Test
     void aFifthRoundTripWaitsForOneOfTheOthers() throws Exception {
         AtomicInteger claims = new AtomicInteger();

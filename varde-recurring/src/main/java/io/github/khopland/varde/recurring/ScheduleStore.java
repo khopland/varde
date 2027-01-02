@@ -39,7 +39,8 @@ final class ScheduleStore {
 
     /**
      * {@code next_fire_at} of a schedule whose next time is not worked out yet. The dashboard resumes an overdue cron
-     * schedule with it, because it cannot evaluate cron: {@code updated_at} then holds when it was resumed.
+     * schedule with it, because it cannot evaluate cron: {@code updated_at} then holds when it was resumed, and stays as it is
+     until a fire pass has worked out the time.
      */
     private static final Instant REALIGN = Instant.EPOCH;
 
@@ -79,7 +80,13 @@ final class ScheduleStore {
         String headersJson
     ) {
         ExtensionJdbc.inTransactionVoid(dataSource, "Failed to register schedule " + schedule.name(), conn -> {
-            Instant now = pusher.now(conn);
+            // Lock first, then read the clock: a time that another node fires meanwhile is then over, not the next one
+            try (PreparedStatement lock = conn.prepareStatement(
+                "SELECT FROM varde.schedule WHERE name = ? FOR UPDATE")) {
+                lock.setString(1, schedule.name());
+                lock.execute();
+            }
+            Instant now = currentTime(conn);
             Instant nextFire = VardeScheduler.computeNextFire(
                 schedule.cron(), schedule.interval(), schedule.zone(), now, null);
             try (PreparedStatement ps = conn.prepareStatement("""
@@ -109,7 +116,10 @@ final class ScheduleStore {
                          AND varde.schedule.zone_id = EXCLUDED.zone_id
                         THEN varde.schedule.phase_at
                     END,
-                    updated_at   = EXCLUDED.updated_at
+                    updated_at   = CASE
+                        WHEN varde.schedule.next_fire_at = 'epoch' THEN varde.schedule.updated_at
+                        ELSE EXCLUDED.updated_at
+                    END
                 """)) {
                 ps.setString(1, schedule.name());
                 ps.setString(2, schedule.topicName());
@@ -193,8 +203,11 @@ final class ScheduleStore {
                         now);
                 }
             }
-            try (PreparedStatement upd = conn.prepareStatement(
-                "UPDATE varde.schedule SET last_fired_at = ?, updated_at = ? WHERE name = ?")) {
+            try (PreparedStatement upd = conn.prepareStatement("""
+                UPDATE varde.schedule
+                   SET last_fired_at = ?, updated_at = CASE WHEN next_fire_at = 'epoch' THEN updated_at ELSE ? END
+                 WHERE name = ?
+                """)) {
                 upd.setTimestamp(1, Timestamp.from(now));
                 upd.setTimestamp(2, Timestamp.from(now));
                 upd.setString(3, name);
@@ -400,9 +413,7 @@ final class ScheduleStore {
                 if (next == null) {
                     return null;
                 }
-                Duration offset = clockOffset.get();
-                Instant now = rs.getTimestamp(2).toInstant().plus(offset != null ? offset : Duration.ZERO);
-                return Duration.between(now, next.toInstant()).toMillis();
+                return Duration.between(withOffset(rs.getTimestamp(2)), next.toInstant()).toMillis();
             }
         });
     }
@@ -413,6 +424,19 @@ final class ScheduleStore {
         } catch (SQLException e) {
             throw new VardeException(failure, e);
         }
+    }
+
+    /** The time of this statement, where {@link EncodedPusher#now} is that of the start of the transaction. */
+    private Instant currentTime(Connection conn) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT clock_timestamp()"); ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            return withOffset(rs.getTimestamp(1));
+        }
+    }
+
+    private Instant withOffset(Timestamp databaseTime) {
+        Duration offset = clockOffset.get();
+        return databaseTime.toInstant().plus(offset != null ? offset : Duration.ZERO);
     }
 
     private static ScheduleInfo readScheduleInfo(ResultSet rs) throws SQLException {

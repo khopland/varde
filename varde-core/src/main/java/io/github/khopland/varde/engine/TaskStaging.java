@@ -39,6 +39,8 @@ final class TaskStaging<T> {
         LOST
     }
 
+    private static final String MAY_BE_WRITTEN = "The connection broke before Postgres said whether an earlier task.saveCursor was"
+        + " committed. What the task had staged would be done twice if this attempt saved it again";
     private static final String COMPLETED = "after task.complete(), which has to come last";
 
     private final VardeEngine engine;
@@ -55,6 +57,8 @@ final class TaskStaging<T> {
     private boolean reads;
     private final List<Written> later = new ArrayList<>(0);
     private @Nullable OnceResults once;
+    /** A cursor was saved with what was staged, or not: nobody knows. */
+    private boolean mayBeWritten;
     private Completing completing = Completing.NO;
     private @Nullable Completion completion;
 
@@ -104,6 +108,17 @@ final class TaskStaging<T> {
         beginCommit();
         synchronized (this) {
             stagedByHandler = -1;
+        }
+    }
+
+    /** This attempt can write nothing more of what it has staged. The next one starts from the cursor that the database has. */
+    synchronized void mayBeWritten() {
+        mayBeWritten = true;
+    }
+
+    private synchronized void checkNotWritten() {
+        if (mayBeWritten) {
+            throw new VardeException(MAY_BE_WRITTEN);
         }
     }
 
@@ -164,6 +179,7 @@ final class TaskStaging<T> {
         saving.lock();
         try {
             EngineTestHooks.reached("before saveCursor(\"%s\")", cursor);
+            checkNotWritten();
             saving(() -> Objects.requireNonNull(task.committer, "committer").saveCursor(task, cursor));
             EngineTestHooks.reached("after saveCursor(\"%s\")", cursor);
         } finally {
@@ -205,6 +221,7 @@ final class TaskStaging<T> {
         saving.lock();
         try {
             checkMaySave("complete");
+            checkNotWritten();
             EngineTestHooks.reached("before %s", "task.complete()");
             saving(() -> Objects.requireNonNull(task.committer, "committer").complete(task));
             EngineTestHooks.reached("after %s", "task.complete()");
@@ -236,7 +253,8 @@ final class TaskStaging<T> {
     /** What the attempt came to, whose handler gave {@code decision}. */
     synchronized Decision ended(Decision decision) {
         return switch (completing) {
-            case NO -> decision;
+            case NO -> mayBeWritten && decision instanceof Decision.Success
+                ? Decision.retry(new VardeException(MAY_BE_WRITTEN)) : decision;
             case COMMITTED -> {
                 if (!hooks.isEmpty() || !staged.isEmpty()) {
                     VardeEngine.log.warn("Task {} on topic {} is done without {} of its commit hooks and {} of its follow-up pushes: the"

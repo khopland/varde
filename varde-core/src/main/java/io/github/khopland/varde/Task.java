@@ -152,8 +152,10 @@ public interface Task<T> {
      * waits for the next one.
      *
      * @param cursor what the handler needs to go on, such as the last id it is done with; best kept short
-     * @throws VardeException if nothing was saved, for example because this attempt no longer has the task. The handler should let
-     *     it through. What a hook throws comes through as it is
+     * @throws VardeException if nothing was saved, for example because this attempt no longer has the task, or if the connection
+     *     broke, so that nobody knows. The handler should let it through. If it goes on all the same after a broken connection, and
+     *     hooks or tasks were part of the save, the attempt can save no more, and its success counts as a failure: they might
+     *     be done twice. The next attempt starts from what was saved. What a hook throws comes through as it is
      * @throws IllegalStateException inside a commit hook, or after the attempt has ended
      */
     default void saveCursor(String cursor) {

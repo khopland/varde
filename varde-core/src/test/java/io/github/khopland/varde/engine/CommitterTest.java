@@ -13,8 +13,10 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.InternalTopic;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -403,6 +406,90 @@ class CommitterTest {
             assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
             assertThat(TestDb.query(ds, "SELECT nextval('attempts')")).as("the commit ran twice").isEqualTo(3);
             assertThat(pushed.stream().filter("announced"::equals)).hasSize(1);
+        }
+    }
+
+    /**
+     * The connection breaks as a cursor is committed, and the handler goes on. Whether Postgres got the COMMIT or not, what the
+     * task had staged is done once.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aHandlerThatGoesOnAfterALostCommitDoesNothingTwice(boolean committed) throws Exception {
+        String topic = "lost-answer-" + committed;
+        TestDb.update(ds, "CREATE TABLE IF NOT EXISTS chunks (k text)");
+        ThreadLocal<Boolean> breaks = ThreadLocal.withInitial(() -> false);
+        probe.after = sql -> {
+            if (!committed && breaks.get() && sql.contains("INSERT INTO varde.run_queue")) { // the last statement before the commit
+                breaks.remove();
+                probe.connection.get().unwrap(Connection.class).close();
+            }
+        };
+        probe.onCommit = _ -> {
+            if (breaks.get()) {
+                breaks.remove();
+                throw new SQLException("the answer got lost", "08006");
+            }
+        };
+        List<String> refused = new CopyOnWriteArrayList<>();
+        List<String> cursors = new CopyOnWriteArrayList<>();
+        RetryPolicy soon = RetryPolicy.standard().withBackoff(Duration.ofMillis(10), Duration.ofMillis(10));
+        try (VardeEngine varde = start(topic, options(o -> o.retryPolicy(soon)), task -> {
+            cursors.add(String.valueOf(task.cursor()));
+            if (task.cursor() != null) {
+                return Decision.success();
+            }
+            task.onCommit(conn -> {
+                try (Statement st = conn.createStatement()) {
+                    st.execute("INSERT INTO chunks VALUES ('" + topic + "')");
+                }
+            });
+            task.push(draft("next", topic));
+            breaks.set(task.failures() == 0);
+            for (String cursor : List.of("1", "2")) {
+                try {
+                    task.saveCursor(cursor);
+                    break;
+                } catch (VardeException e) {
+                    refused.add(cursor);
+                }
+            }
+            return Decision.success();
+        })) {
+            varde.push(draft(topic, "k"));
+            assertThat(next()).isInstanceOfSatisfying(TaskEvent.Retried.class,
+                retried -> assertThat(retried.error()).hasMessageContaining("before Postgres said whether"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(refused).containsExactly("1", "2");
+            assertThat(cursors).containsExactly("null", committed ? "1" : "null");
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM chunks WHERE k = '" + topic + "'")).isOne();
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE identifier = '" + topic + "'")).isOne();
+        }
+    }
+
+    /** A cursor alone can be saved again without harm. */
+    @Test
+    void aHandlerMayGoOnAfterALostCommitOfNothingButTheCursor() throws Exception {
+        AtomicInteger commits = new AtomicInteger();
+        ThreadLocal<Boolean> breaks = ThreadLocal.withInitial(() -> false);
+        probe.onCommit = _ -> {
+            if (breaks.get() && commits.incrementAndGet() == 1) {
+                throw new SQLException("the answer got lost", "08006");
+            }
+        };
+        try (VardeEngine varde = start("lost-cursor", options(o -> o), task -> {
+            breaks.set(true);
+            try {
+                task.saveCursor("1");
+            } catch (VardeException e) {
+                task.saveCursor("2");
+            }
+            breaks.remove();
+            return Decision.success();
+        })) {
+            varde.push(draft("lost-cursor", "k"));
+            assertThat(next()).isInstanceOf(TaskEvent.Completed.class);
+            assertThat(commits).hasValue(2);
         }
     }
 

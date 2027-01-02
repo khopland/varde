@@ -2,6 +2,8 @@ package io.github.khopland.varde.spring;
 
 
 import io.github.khopland.varde.TopicRef;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -11,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -19,6 +22,7 @@ import java.util.function.Consumer;
 import javax.sql.DataSource;
 
 import io.github.khopland.varde.Decision;
+import io.github.khopland.varde.RetryPolicy;
 import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
@@ -40,6 +44,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.jdbc.PgConnection;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -52,6 +57,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
+import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -153,6 +159,76 @@ class SpringTransactionBindingRegressionTest {
             // The hook waited for the transaction that committed, and did not run again when the task succeeded
             assertThat(jdbc.queryForList("SELECT n || how FROM chunk ORDER BY 1", String.class)).containsExactly("1hook", "2handler");
         }
+    }
+
+    /** The connection breaks as the handler's transaction commits, so Spring doesn't know how it ended, and the handler goes on. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void whatMayHaveCommittedWithTheHandlersTransactionIsNotWrittenAgain(boolean jdbcManager) throws Exception {
+        AtomicBoolean breaks = new AtomicBoolean();
+        CountDownLatch completed = new CountDownLatch(1);
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase()) {
+            JdbcTemplate jdbc = new JdbcTemplate(db.dataSource());
+            jdbc.execute("CREATE TABLE chunk (n int NOT NULL)");
+            DataSource ds = losesAnswers(db.dataSource(), breaks);
+            TransactionTemplate tx = new TransactionTemplate(
+                jdbcManager ? new JdbcTransactionManager(ds) : new DataSourceTransactionManager(ds));
+            List<@Nullable String> cursors = new CopyOnWriteArrayList<>();
+            try (Varde varde = Varde.builder(ds).migrateSchema(false).transactionBinding(new SpringTransactionBinding(ds))
+                .observer(new VardeObserver() {
+                    @Override
+                    public void onEvent(TaskEvent event) {
+                        if (event instanceof TaskEvent.Completed) {
+                            completed.countDown();
+                        }
+                    }
+                })
+                .topic(LONG_TOPIC, o -> o.retryPolicy(RetryPolicy.standard().withBackoff(Duration.ofMillis(10), Duration.ofMillis(10))), task -> {
+                    cursors.add(String.valueOf(task.cursor()));
+                    if (task.cursor() != null) {
+                        return Decision.success();
+                    }
+                    task.onCommit(conn -> {
+                        try (Statement st = conn.createStatement()) {
+                            st.execute("INSERT INTO chunk VALUES (1)");
+                        }
+                    });
+                    assertThatThrownBy(() -> tx.executeWithoutResult(_ -> {
+                        task.saveCursor("1");
+                        breaks.set(true);
+                    })).isInstanceOf(RuntimeException.class);
+                    return Decision.success();
+                }).build()) {
+                varde.start();
+                varde.push(TaskDraft.of(LONG_TOPIC, "k", "v"));
+                assertThat(completed.await(20, TimeUnit.SECONDS)).isTrue();
+            }
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM chunk", Integer.class)).isEqualTo(1);
+            assertThat(cursors).containsExactly("null", "1");
+        }
+    }
+
+    /** Connections that break right after Postgres has committed, if {@code breaks} is set. */
+    private static DataSource losesAnswers(DataSource ds, AtomicBoolean breaks) {
+        return new DelegatingDataSource(ds) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Connection conn = super.getConnection();
+                return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {Connection.class},
+                    (_, method, args) -> {
+                        try {
+                            Object result = method.invoke(conn, args);
+                            if (method.getName().equals("commit") && breaks.compareAndSet(true, false)) {
+                                conn.unwrap(PgConnection.class).close();
+                                throw new SQLException("the answer got lost", "08006");
+                            }
+                            return result;
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    });
+            }
+        };
     }
 
     static final TopicRef<String> ONCE_TOPIC = TopicRef.of("tx.once", String.class);

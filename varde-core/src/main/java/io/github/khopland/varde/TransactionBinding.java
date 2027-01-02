@@ -49,5 +49,14 @@ public interface TransactionBinding {
         default void afterCompletion(Consumer<Boolean> action) {
             afterCommit(() -> action.accept(true));
         }
+
+        /**
+         * Whether the transaction ended without an answer from the database, so that it may have committed. Varde asks this in
+         * an action of {@link #afterCompletion} that got {@code false}. What a task had saved there is then not written again in
+         * the same attempt, since it could be done twice.
+         */
+        default boolean isOutcomeUnknown() {
+            return false;
+        }
     }
 }

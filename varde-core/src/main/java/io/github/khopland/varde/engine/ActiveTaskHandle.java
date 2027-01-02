@@ -45,7 +45,10 @@ final class ActiveTaskHandle<T> implements Task<T> {
     volatile long durationNanos;
     private volatile @Nullable String step;
     private volatile boolean cancelRequested;
-    /** This node has claimed another task with the same id, so a failover has lost this one or its claim. */
+    /**
+     * This node has claimed the task again, or another one with its id, so a failover has lost this one or its claim. The new
+     * claim may look the same to the database, so nothing but this stops what the handler still saves.
+     */
     volatile boolean replaced;
     /** Its commit did not take, or a failover may have undone it, so the database may still have it running here. */
     volatile boolean lost;

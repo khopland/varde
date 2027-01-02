@@ -475,13 +475,15 @@ final class Committer<T> {
         CallerTx caller = new CallerTx(engine, null);
         Optional<TransactionBinding.ActiveTransaction> bound = caller.bound();
         List<Consumer<Boolean>> completions = new ArrayList<>(0);
+        boolean[] written = new boolean[1];
         EngineTx.Work<List<PushPath.Pushed>> work = conn -> {
-            if (!engine.tasks.saveCursor(conn, task.row.claim(), cursor, bound.isPresent() || worker.synchronousCommit)) {
-                throw claimLost(task);
-            }
+            checkHeld(task, true);
+            checkHeld(task, engine.tasks.saveCursor(conn, task.row.claim(), cursor, bound.isPresent() || worker.synchronousCommit));
             List<ActiveTaskHandle<T>> one = List.of(task);
             runHooks(conn, one, List.of(), completions);
-            return pushStaged(conn, one);
+            List<PushPath.Pushed> pushed = pushStaged(conn, one);
+            written[0] = true;
+            return pushed;
         };
         try {
             if (bound.isPresent()) {
@@ -489,6 +491,7 @@ final class Committer<T> {
                 afterCompletion(task, bound.get(), completions);
             } else {
                 List<PushPath.Pushed> pushed = engine.tx.retrying(false, () -> {
+                    written[0] = false;
                     ended(completions, false);
                     return !engine.mayCommit();
                 }, work);
@@ -497,6 +500,9 @@ final class Committer<T> {
                 ended(completions, true);
             }
         } catch (Throwable t) {
+            if (bound.isEmpty() && written[0] && task.needsTransaction() && !TransientSql.isRefused(t.getCause())) {
+                task.staging.mayBeWritten(); // Postgres got the COMMIT, or not
+            }
             task.notWritten();
             ended(completions, false);
             throw t;
@@ -519,11 +525,10 @@ final class Committer<T> {
         Settled[] settled = new Settled[1];
         try {
             join(caller, task, conn -> {
+                checkHeld(task, true);
                 Settled result = engine.tasks.commit(conn, List.of(decide(task, Decision.success())), null, true).settled().get(task.id());
-                if (result == null) {
-                    throw claimLost(task);
-                }
-                settled[0] = result;
+                checkHeld(task, result != null);
+                settled[0] = Objects.requireNonNull(result);
                 runHooks(conn, one, List.of(), completions);
                 List<PushPath.Pushed> pushed = pushStaged(conn, one);
                 engine.testHooks.maybeLoseCommit(worker.topic, one);
@@ -570,6 +575,9 @@ final class Committer<T> {
             if (committed) {
                 task.close(written);
             } else {
+                if (bound.isOutcomeUnknown() && !(written.hooks().isEmpty() && written.staged().isEmpty())) {
+                    task.staging.mayBeWritten();
+                }
                 task.putBack(written);
             }
             ended(completions, committed);
@@ -598,9 +606,8 @@ final class Committer<T> {
     void saveOnce(ActiveTaskHandle<T> task, OnceResults results, String step, String result) {
         String toPersist = results.committedWith(step, result);
         EngineTx.Work<Boolean> work = conn -> {
-            if (!engine.tasks.saveOnce(conn, task.row.claim(), toPersist)) {
-                throw claimLost(task);
-            }
+            checkHeld(task, true);
+            checkHeld(task, engine.tasks.saveOnce(conn, task.row.claim(), toPersist));
             return true;
         };
         CallerTx caller = new CallerTx(engine, null);
@@ -613,6 +620,16 @@ final class Committer<T> {
             // The step has run, so wait for a database that is gone
             engine.tx.retrying(true, () -> !engine.mayCommit(), engine.config.nodeLease(), work);
             results.put(step, result);
+        }
+    }
+
+    /**
+     * For what a handler saves while it runs, before the write and after it. After a failover, a later attempt on this node may
+     * have a claim that is equal to this one's, and then the write finds that.
+     */
+    private static void checkHeld(ActiveTaskHandle<?> task, boolean found) {
+        if (!found || task.replaced) {
+            throw claimLost(task);
         }
     }
 

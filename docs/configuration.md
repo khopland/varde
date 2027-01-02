@@ -131,6 +131,8 @@ record JtaBinding(DataSource pool, TransactionSynchronizationRegistry registry) 
     }
 
     private final class Joined implements ActiveTransaction {
+        private boolean unknown;
+
         @Override
         public Optional<Connection> connection() {
             try {
@@ -166,9 +168,15 @@ record JtaBinding(DataSource pool, TransactionSynchronizationRegistry registry) 
 
                 @Override
                 public void afterCompletion(int status) {
+                    unknown = status == Status.STATUS_UNKNOWN;
                     action.accept(status == Status.STATUS_COMMITTED);
                 }
             });
+        }
+
+        @Override
+        public boolean isOutcomeUnknown() {
+            return unknown; // the connection broke during the commit, so what a task saved must not be written again
         }
     }
 }

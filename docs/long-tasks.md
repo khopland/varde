@@ -55,6 +55,9 @@ public Decision handle(Task<ImportFile> task) {
 - **`saveCursor` commits everything the task has staged so far** in one transaction with the cursor: the `task.onCommit` hooks
   and the follow-up tasks. So each chunk is written once, however the attempt ends. What is staged later waits for the next
   call, or for the task's success. An attempt that has lost its task gets an exception and writes nothing.
+- **Let an exception from `saveCursor` through.** If the connection broke, the chunk may have been saved all the same. The next
+  attempt starts from what the database has. If the handler goes on instead, and hooks or follow-up tasks were part of the save,
+  the attempt can't save any more and counts as failed, as they could be done twice.
 - **With Spring**, or another `TransactionBinding`, call it inside your transaction instead: the cursor is then saved with
   whatever your repositories write there. If the transaction rolls back, or goes back to an earlier savepoint, the hooks and
   follow-up tasks wait again for the next call or the task's success. Leave savepoints to Spring: Varde doesn't hear of one that

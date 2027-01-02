@@ -135,6 +135,13 @@ schema; the release's section says what changed and what to do about it.
 - A follow-up task was lost if `task.saveCursor` had written it in the handler's transaction, and that went back to an earlier
   savepoint before it committed. Spring does so when a nested transaction (`PROPAGATION_NESTED`) rolls back. The follow-ups and
   `task.onCommit` hooks now wait again for the next save or the task's success.
+- After a failover or a crash of Postgres that lost a claim, the first attempt could still save and finish a task that its node had
+  claimed again, if its handler had caught the interrupt. The task then succeeded with work missing, or done twice. What the first
+  attempt does with `task.saveCursor`, `task.once` and `task.complete()` is now refused, as it is when another node has the task.
+- Commit hooks and follow-up tasks were done twice if the connection broke just as `task.saveCursor` was committed, and the handler
+  caught the exception and went on. Such an attempt can now save no more, and its success counts as a failed attempt. The next one starts
+  from what the database has. This also holds for a `@Transactional` method. A `TransactionBinding` of your own says so with the
+  new `ActiveTransaction.isOutcomeUnknown()`: see [Other frameworks](docs/configuration.md#other-frameworks).
 - After a `task.complete()` that a savepoint had undone, observers and metrics counted the task as completed, and then it ran
   again. It is now a failed attempt, as after a full rollback. A step of `task.once` that a savepoint undid can run again in the
   same transaction, and a push that one undid no longer counts as pushed.

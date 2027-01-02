@@ -14,6 +14,7 @@ import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeException;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.Connection;
@@ -119,6 +120,71 @@ class FailoverTest {
             finish("one k");
             awaitDone(task);
             assertThat(committed).containsExactly("one k");
+        }
+    }
+
+    /** A handler may catch the interrupt and go on. Its claim looks the same as that of the second attempt. */
+    @ParameterizedTest
+    @ValueSource(strings = { "saveCursor", "once", "complete" })
+    void anAttemptSavesNothingOnceItsNodeHasClaimedTheTaskAgain(String how) throws Exception {
+        ThreadLocal<OwnTransaction> transaction = new ThreadLocal<>();
+        List<String> refused = new CopyOnWriteArrayList<>();
+        TopicOptions options = TopicOptions.builder().concurrency(4).batchSize(1).pollInterval(Duration.ofMillis(20))
+            .retention(Retention.allOutcomes(Duration.ofDays(1))).build();
+        try (Varde varde = Varde.builder(ds).nodeName("one").migrateSchema(false).listenNotifications(false)
+                .transactionBinding(() -> Optional.ofNullable(transaction.get()))
+                .internalTopic(InternalTopic.of("old-" + how, TestDb.STRING, options, task -> {
+                    String attempt = started.isEmpty() ? "first" : "second";
+                    started.add(attempt);
+                    awaitUninterrupted(latch(attempt));
+                    try (Connection conn = ds.getConnection()) {
+                        switch (how) {
+                            case "saveCursor" -> task.saveCursor(attempt);
+                            case "once" -> task.once(attempt, String.class, () -> "done");
+                            default -> {
+                                conn.setAutoCommit(false);
+                                OwnTransaction own = new OwnTransaction(conn, new ArrayList<>());
+                                transaction.set(own);
+                                try {
+                                    task.complete();
+                                } finally {
+                                    transaction.remove();
+                                    conn.commit(); // also if the handler goes on as if nothing had happened
+                                    conn.setAutoCommit(true);
+                                }
+                                own.completions().forEach(completion -> completion.accept(true));
+                            }
+                        }
+                        committed.add(attempt);
+                    } catch (VardeException e) {
+                        refused.add(attempt + ": " + e.getMessage());
+                    }
+                    return Decision.success();
+                })).build()) {
+            varde.start();
+            long task = push(varde, "old-" + how, "k");
+            await(() -> started.size() == 1);
+            TestDb.update(ds, "UPDATE varde.run_queue SET node_id = NULL, claims = 0 WHERE task_id = " + task);
+            await(() -> started.size() == 2);
+
+            finish("first");
+            await(() -> refused.size() + committed.size() == 1);
+            assertThat(refused).containsExactly("first: Claim fenced: task " + task + " is no longer owned by this node");
+            assertThat(count("SELECT count(*) FROM varde.run_queue WHERE claims = 1 AND system_meta IS NULL AND task_id = " + task)).isOne();
+            finish("second");
+            awaitDone(task);
+            assertThat(committed).containsExactly("second");
+        }
+    }
+
+    private static void awaitUninterrupted(CountDownLatch latch) {
+        for (;;) {
+            try {
+                latch.await();
+                return;
+            } catch (InterruptedException e) {
+                // as some helpers that retry do
+            }
         }
     }
 

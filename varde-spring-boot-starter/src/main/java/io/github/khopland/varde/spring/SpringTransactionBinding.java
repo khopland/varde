@@ -235,6 +235,11 @@ public final class SpringTransactionBinding implements TransactionBinding {
             Objects.requireNonNull(action, "action");
             actions().addAfterCompletion(action);
         }
+
+        @Override
+        public boolean isOutcomeUnknown() {
+            return actions != null && actions.outcomeUnknown;
+        }
     }
 
     private static final class AfterCommitActions implements TransactionSynchronization {
@@ -246,6 +251,7 @@ public final class SpringTransactionBinding implements TransactionBinding {
         private boolean commitFinished;
         private boolean completionFinished;
         private boolean committedOutcome;
+        private boolean outcomeUnknown;
 
         /** How many actions there were when a savepoint was made. */
         private record Mark(Object savepoint, int actions, int completionActions) {}
@@ -329,6 +335,7 @@ public final class SpringTransactionBinding implements TransactionBinding {
         public void afterCompletion(int status) {
             commitFinished = true;
             committedOutcome = status == STATUS_COMMITTED;
+            outcomeUnknown = status == STATUS_UNKNOWN;
             actions.clear();
             RuntimeException failure = null;
             try {

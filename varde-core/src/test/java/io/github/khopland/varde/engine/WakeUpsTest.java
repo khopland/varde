@@ -288,6 +288,20 @@ class WakeUpsTest {
         TestDb.await(() -> ran.contains("own"));
     }
 
+    @Test
+    void theFollowUpOfADeadLetterRunsOnAnotherNode() throws Exception {
+        TopicOptions options = TopicOptions.builder().pollInterval(Duration.ofHours(1)).build();
+        VardeEngine fails = start(Varde.builder(ds).nodeName("fails")
+            .internalTopic(InternalTopic.of("mail", TestDb.STRING, options.toBuilder().onDeadLetter(TopicRef.of("undo", String.class)).build(),
+                _ -> Decision.deadLetter("no use")))
+            .internalTopic(InternalTopic.producerOnly("undo", TestDb.STRING, null)));
+        VardeEngine undoes = start(Varde.builder(ds).nodeName("undoes")
+            .internalTopic(InternalTopic.of("undo", TestDb.STRING, options, task -> run(task.payload()))));
+        awaitIdle(List.of(fails, undoes));
+        push(fails, "t");
+        TestDb.await(() -> ran.contains("t"));
+    }
+
     /** Only what nobody else was told of is passed on, and that once. */
     @Test
     void aNodeThatIsHeldBackPassesOnOnlyWhatItAloneWasTold() throws Exception {

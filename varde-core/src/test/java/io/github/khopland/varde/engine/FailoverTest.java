@@ -12,19 +12,24 @@ import io.github.khopland.varde.Task;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskEvent;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TransactionBinding;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.InternalTopic;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -140,6 +145,73 @@ class FailoverTest {
             }
             awaitDone(task);
             assertThat(started).hasSize(2);
+        }
+    }
+
+    /** The look for lost claims leaves out what still runs, and this task counts as finished when its handler ends. */
+    @Test
+    void aTaskWhoseCompletionIsLostWhileItsHandlerGoesOnRunsAgain() throws Exception {
+        ThreadLocal<OwnTransaction> transaction = new ThreadLocal<>();
+        TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1))
+            .retention(Retention.allOutcomes(Duration.ofDays(1))).build();
+        try (VardeEngine varde = (VardeEngine) Varde.builder(ds).nodeName("one").migrateSchema(false).listenNotifications(false)
+                .heartbeatInterval(Duration.ofMinutes(5)).nodeLease(Duration.ofMinutes(20))
+                .transactionBinding(() -> Optional.ofNullable(transaction.get()))
+                .internalTopic(InternalTopic.of("goes-on", TestDb.STRING, options, task -> {
+                    started.add(task.identifier());
+                    latch("complete").await();
+                    try (Connection conn = ds.getConnection()) {
+                        conn.setAutoCommit(false);
+                        OwnTransaction own = new OwnTransaction(conn, new ArrayList<>());
+                        transaction.set(own);
+                        task.complete();
+                        conn.commit();
+                        transaction.remove();
+                        own.completions().forEach(completion -> completion.accept(true));
+                        conn.setAutoCommit(true);
+                    }
+                    committed.add(task.identifier());
+                    latch("end").await();
+                    return Decision.success();
+                })).build()) {
+            varde.start();
+            long task = push(varde, "goes-on", "k");
+            await(() -> started.size() == 1);
+            TestDb.update(ds, "CREATE TABLE public.saved_goes_on AS SELECT * FROM varde.run_queue WHERE task_id = " + task);
+            finish("complete");
+            await(() -> committed.size() == 1);
+
+            TestDb.update(ds, "DELETE FROM varde.task_outcome WHERE task_id = " + task);
+            TestDb.update(ds, "INSERT INTO varde.run_queue SELECT * FROM public.saved_goes_on");
+            server.restarted();
+            for (int i = 0; i < 4; i++) { // the node does not look at the next two
+                varde.lease.heartbeat();
+            }
+            finish("end");
+            await(varde.activeTasks::isEmpty);
+            await(() -> !varde.workers.values().iterator().next().isBusy());
+            varde.lease.heartbeat();
+            varde.lease.heartbeat();
+            awaitDone(task);
+            assertThat(started).hasSize(2);
+        }
+    }
+
+    /** What the handler has open, without a framework. */
+    private record OwnTransaction(Connection conn, List<Consumer<Boolean>> completions) implements TransactionBinding.ActiveTransaction {
+        @Override
+        public Optional<Connection> connection() {
+            return Optional.of(conn);
+        }
+
+        @Override
+        public void afterCommit(Runnable action) {
+            completions.add(_ -> action.run());
+        }
+
+        @Override
+        public void afterCompletion(Consumer<Boolean> action) {
+            completions.add(action);
         }
     }
 

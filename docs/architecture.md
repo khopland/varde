@@ -118,6 +118,10 @@ be back that a node has finished, held by a node that no longer knows it. So whe
 heartbeat finds that Postgres has started since the last one, the node compares the tasks it holds in the database with those it
 runs. It puts back the ones it doesn't run.
 
+It does the same when a claim gets no answer, since Postgres may have committed it. Postgres may also still be at work on it: a
+session that waits for a lock doesn't notice that its client is gone. So the node looks again after 1, 3, 7, 15 and so on
+heartbeats. That finds a late claim within about twice the time it took to commit, and costs next to nothing later on.
+
 **Batches.** A batch member is a normal row with `batch_id` set, and its push also adds to its batch's `total_count`
 and `pending_count`, which fails if the batch is sealed. Every statement that finishes tasks returns their batches, and
 the transaction updates each batch's counters once at the end, in id order. A batch whose `pending_count` reaches 0 after

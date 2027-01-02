@@ -10,6 +10,7 @@ import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.extension.InternalTopic;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
@@ -18,12 +19,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.postgresql.PGConnection;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -194,6 +197,56 @@ class HotPathTest {
         }
     }
 
+    /** While a session waits for a lock, Postgres does not notice that its client is gone, and commits the claim later. */
+    @Test
+    void aClaimThatCommitsLongAfterItsConnectionBrokeIsPutBack() throws Exception {
+        String topic = "late";
+        TopicOptions options = options(1, 1).build();
+        AtomicReference<Connection> claiming = new AtomicReference<>();
+        CountDownLatch mayClaimAgain = new CountDownLatch(1);
+        CountDownLatch handled = new CountDownLatch(1);
+        try (VardeEngine varde = (VardeEngine) Varde.builder(probe.wrap(ds)).nodeName("n").migrateSchema(false)
+                .listenNotifications(false).heartbeatInterval(Duration.ofMinutes(5)).nodeLease(Duration.ofMinutes(20))
+                .internalTopic(InternalTopic.of(topic, String.class, options, _ -> {
+                    handled.countDown();
+                    return Decision.success();
+                })).build(); Connection other = ds.getConnection()) {
+            varde.start();
+            TopicWorker<?> worker = varde.workers.values().iterator().next();
+            TestDb.await(() -> !worker.isBusy());
+            TestDb.seed(ds, topic, options, "k");
+            probe.before = sql -> {
+                if (isClaim(sql) && !claiming.compareAndSet(null, probe.connection.get())) {
+                    mayClaimAgain.await();
+                }
+            };
+            other.setAutoCommit(false);
+            try (Statement lock = other.createStatement()) {
+                lock.execute("LOCK TABLE varde.run_queue IN SHARE MODE"); // as CREATE INDEX does
+            }
+            varde.wakeAll();
+            TestDb.await(() -> claiming.get() != null);
+            int session = claiming.get().unwrap(PGConnection.class).getBackendPID();
+            TestDb.await(() -> count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid = " + session) == 1);
+            claiming.get().abort(Runnable::run);
+            TestDb.await(() -> varde.lease.suspectLost);
+            for (int i = 0; i < 3; i++) {
+                varde.lease.heartbeat();
+            }
+            assertThat(count("SELECT count(*) FROM varde.run_queue WHERE node_id = " + varde.nodeId())).as("so these have found nothing").isZero();
+
+            other.rollback();
+            other.setAutoCommit(true);
+            TestDb.await(() -> count("SELECT count(*) FROM varde.run_queue WHERE claims = 1 AND node_id = " + varde.nodeId()) == 1);
+            mayClaimAgain.countDown();
+            varde.lease.heartbeat();
+            varde.lease.heartbeat();
+            assertThat(handled.await(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            mayClaimAgain.countDown();
+        }
+    }
+
     /** The same when the claim came along with a commit. */
     @Test
     void aTaskThatWasClaimedWithACommitWhoseAnswerGotLostIsPutBack() throws Exception {
@@ -283,8 +336,12 @@ class HotPathTest {
     }
 
     private static long left(String topic) {
+        return count("SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic + "'");
+    }
+
+    private static long count(String sql) {
         try {
-            return TestDb.query(ds, "SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id WHERE t.name = '" + topic + "'");
+            return TestDb.query(ds, sql);
         } catch (SQLException e) {
             throw new AssertionError(e);
         }

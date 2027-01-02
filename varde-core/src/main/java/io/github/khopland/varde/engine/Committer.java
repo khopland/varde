@@ -206,7 +206,9 @@ final class Committer<T> {
                     return turn(claim, commitOnce(done, contexts, hooks, claim));
                 } catch (Throwable e) {
                     EngineSupport.rethrowFatal(e);
-                    engine.lease.suspectLost |= !lostRace(e);
+                    if (!lostRace(e)) {
+                        engine.lease.suspectLost = true;
+                    }
                     VardeEngine.log.debug("Commit with a claim failed on topic {}, trying without: {}", worker.topic, e.getMessage());
                 }
             }

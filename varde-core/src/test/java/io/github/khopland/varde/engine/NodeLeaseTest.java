@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -57,6 +58,10 @@ class NodeLeaseTest {
     }
 
     private VardeEngine node(boolean processes, @Nullable TopicExtension extension) {
+        return node(ds, processes, extension);
+    }
+
+    private VardeEngine node(DataSource ds, boolean processes, @Nullable TopicExtension extension) {
         TopicOptions options = TopicOptions.builder().concurrency(1).pollInterval(Duration.ofHours(1)).build();
         VardeEngine varde = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false)
             .configure(b -> {
@@ -184,6 +189,58 @@ class NodeLeaseTest {
             varde.lease.heartbeat();
             assertThat(ran).isEmpty();
             varde.lease.heartbeat();
+            assertRuns("lost");
+        }
+    }
+
+    /** A look may read the whole queue, but nothing tells how long Postgres is still at work on a claim that got lost. */
+    @Test
+    void aNodeLooksForLostClaimsLessAndLessOften() throws Exception {
+        JdbcProbe probe = new JdbcProbe();
+        AtomicInteger looks = new AtomicInteger();
+        probe.before = sql -> looks.addAndGet(sql.contains("<> ALL") ? 1 : 0);
+        try (VardeEngine varde = node(probe.wrap(ds), true, null)) {
+            heartbeats(varde, 5);
+            assertThat(looks).as("without a reason").hasValue(0);
+            varde.lease.suspectLost = true;
+            heartbeats(varde, 2);
+            assertThat(looks).as("at once, and at the next heartbeat").hasValue(2);
+            heartbeats(varde, 14);
+            assertThat(looks).as("after 3, 7 and 15 heartbeats").hasValue(5);
+            varde.lease.suspectLost = true;
+            heartbeats(varde, 2);
+            assertThat(looks).as("soon again after the next one").hasValue(7);
+        }
+    }
+
+    private static void heartbeats(VardeEngine varde, int count) {
+        for (int i = 0; i < count; i++) {
+            varde.lease.heartbeat();
+        }
+    }
+
+    /** Workers may claim as soon as the node has its new id, which is before the heartbeat that got it is done. */
+    @Test
+    void aClaimThatGetsLostWhileTheNodeGetsANewIdIsPutBack() throws Exception {
+        JdbcProbe probe = new JdbcProbe();
+        AtomicReference<VardeEngine> ref = new AtomicReference<>();
+        probe.after = sql -> {
+            VardeEngine varde = ref.get();
+            if (varde != null && sql.contains("INSERT INTO varde.node")) {
+                pushWithSql("lost");
+                TestDb.update(ds, "UPDATE varde.run_queue SET stage = 1, claims = 1, node_id ="
+                    + " (SELECT id FROM varde.node WHERE stopped_at IS NULL AND expires_at > now())");
+                varde.lease.suspectLost = true;
+            }
+        };
+        try (VardeEngine varde = node(probe.wrap(ds), true, null)) {
+            TestDb.await(() -> !worker(varde).isBusy());
+            long id = varde.nodeId();
+            ref.set(varde);
+            TestDb.update(ds, "UPDATE varde.node SET expires_at = now() - interval '1 second'");
+            varde.lease.heartbeat();
+            assertThat(varde.nodeId()).isNotEqualTo(id);
+            heartbeats(varde, 2);
             assertRuns("lost");
         }
     }

@@ -113,6 +113,11 @@ schema; the release's section says what changed and what to do about it.
 
 ### Fixed
 
+- A task could stay with a node that was alive but didn't run it, until the node stopped or happened to look for lost tasks. Later
+  tasks of its key on a `SINGULAR` topic waited too. It took a broken connection or a failover:
+  - a claim lost its connection, and Postgres committed it only after the node had looked for it, as when it waited for a lock
+  - a failover lost a `task.complete()` while the handler went on
+  - a claim lost its connection just as the node got a new id, or as another of its claims lost a race for a key
 - `VardeAdmin.diagnose()` names the session whose transaction keeps Postgres from cleaning up, when its database user may not see
   what others do. It could name one that had only taken a snapshot since. And it no longer blames Postgres's own
   autovacuum, whose launcher it could take for a standby, while another transaction was open for long.

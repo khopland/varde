@@ -53,6 +53,8 @@ final class NodeLease {
     private volatile long renewedNanos;
     /** A claim or commit failed without an answer: the database may hold tasks for this node that it does not run. */
     volatile boolean suspectLost;
+    /** Heartbeats since the last suspicion, or -1 if there never was one; guarded by lock, as is what the last look found. */
+    private long sinceSuspected = -1;
     private Map<Long, Held> lost = Map.of();
     /** When the Postgres started that this node last heard from; guarded by lock once the node runs. */
     private @Nullable Instant server;
@@ -257,6 +259,7 @@ final class NodeLease {
             if (!renewal.serverStarted().equals(server)) {
                 server = renewal.serverStarted();
                 suspectLost = true; // it may lack the last commits, and hold what this node had finished
+                engine.activeTasks.values().forEach(task -> task.lost = true); // also what had just committed, or had called complete()
                 VardeEngine.log.info("Postgres has restarted, or another server has taken over");
             }
             requeueLost();
@@ -354,9 +357,7 @@ final class NodeLease {
      */
     private void rejoin() {
         long before = id;
-        register(true);
-        lost = Map.of();
-        suspectLost = false;
+        register(true); // from here on, claims under the new id may get lost
         int interrupted = 0;
         for (ActiveTaskHandle<?> task : List.copyOf(engine.activeTasks.values())) {
             if (task.node != id && engine.activeTasks.remove(task.id(), task)) {
@@ -400,12 +401,23 @@ final class NodeLease {
         engine.observe(() -> engine.config.observer().onHeartbeat(alive, Duration.ofNanos(clock.nanoTime() - startNanos)));
     }
 
-    /** Puts back tasks that the database says run here but do not, once two looks in a row found the same claim. */
+    /**
+     * Puts back tasks that the database says run here but do not, once two looks in a row found the same claim. Postgres may
+     * go on with a claim whose connection broke, for as long as it waits for a lock, and nothing tells when that commits. So
+     * the node looks again after 1, 3, 7, 15... heartbeats: a look may read the whole queue, and the claim still waits no longer
+     * to be found than it took to commit.
+     */
     private void requeueLost() {
-        if (!suspectLost && lost.isEmpty()) {
+        if (suspectLost) {
+            suspectLost = false; // before the look, since a claim that gets lost during it may not be seen
+            sinceSuspected = 0;
+        } else if (sinceSuspected >= 0) {
+            sinceSuspected++;
+        }
+        boolean due = Long.bitCount(sinceSuspected + 1) == 1;
+        if (!due && lost.isEmpty()) {
             return;
         }
-        suspectLost = false; // before the look, since a claim that gets lost during it may not be seen
         try {
             putBackLost();
         } catch (Throwable t) {

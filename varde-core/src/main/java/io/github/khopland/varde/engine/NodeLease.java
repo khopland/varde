@@ -227,7 +227,16 @@ final class NodeLease {
                         engine.databaseClock.told(Db.time(rs, "server_time"), start);
                         return new Renewal(Db.time(rs, "server_started"), rs.getBoolean("leader"));
                     });
-                    found.addAll(results.list(rs -> follow(rs, overrideChanges)));
+                    results.list(rs -> {
+                        int topic = follow(rs, overrideChanges);
+                        TopicWorker<?> worker = engine.workers.get(topic);
+                        Integer version = rs.getObject("settings_version", Integer.class);
+                        // This node stored its version when it started, so a lower one means that a failover lost that
+                        if (worker == null || (version != null && version >= worker.options.settingsVersion())) {
+                            found.add(topic);
+                        }
+                        return topic;
+                    });
                     for (long taskId : running.isEmpty() ? List.<Long>of() : results.list(rs -> rs.getLong(1))) {
                         ActiveTaskHandle<?> task = engine.activeTasks.get(taskId);
                         if (task != null) {
@@ -264,7 +273,7 @@ final class NodeLease {
                 VardeEngine.log.info("Postgres has restarted, or another server has taken over");
             }
             requeueLost();
-            declareLost(workers.stream().filter(worker -> !found.contains(worker.topicId)).toList());
+            declareLost(workers.stream().filter(worker -> !found.contains(worker.topicId)).toList(), overrideChanges);
         } catch (Throwable e) { // the timer would not run a heartbeat that throws again
             healthy = false;
             observe(false, start);
@@ -278,8 +287,12 @@ final class NodeLease {
     /** Reads what the workers follow, before they start. */
     void followTopics() {
         List<OverrideChange> changes = new ArrayList<>();
-        engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));
+        readFollowed(changes);
         notifyOverrideChanges(changes);
+    }
+
+    private void readFollowed(List<OverrideChange> changes) {
+        engine.tx.heartbeat(conn -> followed(List.copyOf(engine.workers.values())).list(conn, rs -> follow(rs, changes)));
     }
 
     /** What the database says about the topics that run here, which other nodes and operators may change. */
@@ -326,10 +339,10 @@ final class NodeLease {
     }
 
     /**
-     * Declares the topics again that run here but are gone, as after a failover that lost them. Someone who pushed may have done
-     * so already, so they have other ids now.
+     * Declares the topics again that run here but are gone, or have older settings than this node stored, as after a failover that
+     * lost the commit. Someone who pushed to a lost one may have done so already, so it has another id now.
      */
-    private void declareLost(List<TopicWorker<?>> homeless) {
+    private void declareLost(List<TopicWorker<?>> homeless, List<OverrideChange> changes) {
         if (homeless.isEmpty()) {
             return;
         }
@@ -338,19 +351,25 @@ final class NodeLease {
             engine.db.sql(LOCK_TIMEOUT).list(conn, rs -> rs.getString(1)); // who pushed to one may not have committed it yet
             // In the same order on every node, as this locks them
             for (TopicWorker<?> worker : homeless.stream().sorted(Comparator.comparing(worker -> worker.topic)).toList()) {
-                declared.put(worker, engine.topicStore.ensure(conn, worker.topic, worker.options));
+                declared.put(worker, engine.topicStore.ensure(conn, worker.topic, worker.options, false));
             }
             engine.db.sql(TOPICS).set("node", id).set("topics", engine.workers.values().stream()
                 .map(worker -> declared.containsKey(worker) ? declared.get(worker) : worker.topicId).toList()).update(conn);
             return null;
         });
         declared.forEach((worker, topic) -> {
+            if (topic == worker.topicId) {
+                VardeEngine.log.warn("The topic \"{}\" had older settings again, as after a failover that lost the ones of this node, "
+                    + "which are now stored again", worker.topic);
+                return;
+            }
             VardeEngine.log.warn("The topic \"{}\" was gone, as after a failover that lost it, and is declared again", worker.topic);
             engine.workers.remove(worker.topicId, worker);
             engine.topicIds.put(worker.topic, topic);
             engine.workers.put(topic, worker);
             worker.moveTo(topic);
         });
+        readFollowed(changes); // the workers have just been told of the older settings
     }
 
     /**

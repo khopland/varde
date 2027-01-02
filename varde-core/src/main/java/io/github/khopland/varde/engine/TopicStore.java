@@ -26,7 +26,10 @@ final class TopicStore {
 
     private static final Sql CREATE = Sql.load("topic/create");
     private static final Sql FIND = Sql.load("topic/find", "lock", "");
-    private static final Sql LOCK = Sql.load("topic/find", "lock", "FOR UPDATE");
+    /** Keeps others from changing or deleting it, but not from {@link #referTo referring to} it. */
+    private static final Sql LOCK = Sql.load("topic/find", "lock", "FOR NO KEY UPDATE");
+    private static final Sql LOCK_TO_DELETE = Sql.load("topic/find", "lock", "FOR UPDATE");
+    private static final Sql REFER = Sql.load("topic/find", "lock", "FOR KEY SHARE");
     private static final Sql UPDATE = Sql.load("topic/update");
     private static final Sql REALIGN = Sql.load("topic/realign", "wait", "");
     private static final Sql REALIGN_BATCH = Sql.load("topic/realign", "wait", "SKIP LOCKED");
@@ -56,8 +59,13 @@ final class TopicStore {
         return db.sql(FIND).set("names", List.of(name)).one(conn, Stored::read);
     }
 
-    @Nullable Stored lock(Connection conn, String name) throws SQLException {
-        return db.sql(LOCK).set("names", List.of(name)).one(conn, Stored::read);
+    /** Waits for the transactions that {@link #referTo refer to} it. */
+    @Nullable Stored lockToDelete(Connection conn, String name) throws SQLException {
+        return read(conn, name, LOCK_TO_DELETE);
+    }
+
+    private @Nullable Stored read(Connection conn, String name, Sql sql) throws SQLException {
+        return db.sql(sql).set("names", List.of(name)).one(conn, Stored::read);
     }
 
     /** The id of a topic, which is created with {@code options} if it does not exist. */
@@ -65,6 +73,19 @@ final class TopicStore {
         Stored topic = find(conn, name);
         while (topic == null) {
             topic = create(conn, name, options, FIND);
+        }
+        return topic.id;
+    }
+
+    /**
+     * The id of a topic that something else than a task will name, and which is created if it does not exist. It can't be
+     * deleted before this transaction ends, since whoever deletes it can't see yet that it is in use. A push only asks for
+     * {@link #idOf}, as it must not make others wait.
+     */
+    int referTo(Connection conn, String name) throws SQLException {
+        Stored topic = read(conn, name, REFER);
+        while (topic == null) {
+            topic = create(conn, name, null, REFER);
         }
         return topic.id;
     }
@@ -91,7 +112,12 @@ final class TopicStore {
      * same version.
      */
     int ensure(Connection conn, String name, TopicOptions options) throws SQLException {
-        Stored topic = lock(conn, name);
+        return ensure(conn, name, options, true);
+    }
+
+    /** With {@code realign} false, the sweep gives the queued tasks the columns that they need. */
+    int ensure(Connection conn, String name, TopicOptions options, boolean realign) throws SQLException {
+        Stored topic = read(conn, name, LOCK);
         while (topic == null) {
             topic = create(conn, name, options, LOCK);
         }
@@ -101,7 +127,7 @@ final class TopicStore {
         }
         TopicRef<?> onDeadLetter = options.onDeadLetter();
         if (onDeadLetter != null) {
-            idOf(conn, onDeadLetter.name(), null); // settle.sql pushes only to a topic that exists
+            referTo(conn, onDeadLetter.name()); // settle.sql pushes only to a topic that exists
         }
         Map<String, String> wanted = settings(options);
         if (topic.version != null && topic.version == version) {
@@ -114,7 +140,9 @@ final class TopicStore {
         }
         db.sql(UPDATE).set("topic", topic.id).set("version", version).set("paused", isPaused(options))
             .set("settings", HeadersJson.encode(wanted)).update(conn);
-        realign(conn);
+        if (realign) {
+            realign(conn);
+        }
         return topic.id;
     }
 

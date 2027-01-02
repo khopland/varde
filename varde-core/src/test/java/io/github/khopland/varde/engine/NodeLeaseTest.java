@@ -7,7 +7,9 @@ import io.github.khopland.varde.Ordering;
 import io.github.khopland.varde.TaskDraft;
 import io.github.khopland.varde.TaskHandler;
 import io.github.khopland.varde.TopicOptions;
+import io.github.khopland.varde.TopicRef;
 import io.github.khopland.varde.Varde;
+import io.github.khopland.varde.VardeHealth;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
@@ -32,6 +34,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -215,6 +219,56 @@ class NodeLeaseTest {
                 other.rollback();
             }
             assertRuns("lost");
+        }
+    }
+
+    /** As after a failover that lost the commit in which the node had stored them. */
+    @ParameterizedTest
+    @ValueSource(strings = { "NULL", "0" })
+    void aHeartbeatStoresSettingsAgainThatWereLost(String version) throws Exception {
+        TopicRef<String> target = TopicRef.of("mail-failed", String.class);
+        TopicOptions options = TopicOptions.builder().ordering(Ordering.SINGULAR).onDeadLetter(target).settingsVersion(1).build();
+        try (VardeEngine varde = (VardeEngine) Varde.builder(ds).nodeName("n").migrateSchema(false).listenNotifications(false)
+                .heartbeatInterval(Duration.ofMinutes(1)).nodeLease(LEASE)
+                .internalTopic(InternalTopic.of("mail", TestDb.STRING, options, task -> {
+                    ran.add(task.identifier());
+                    return Decision.deadLetter(new IllegalStateException("simulated"));
+                })).topic(target, task -> {
+                    ran.add("follow-up of " + task.identifier());
+                    return Decision.success();
+                }).build()) {
+            varde.start();
+            long id = TestDb.query(ds, "SELECT id FROM varde.topic WHERE name = 'mail'");
+            TestDb.update(ds, "UPDATE varde.topic SET settings = '{}', settings_version = " + version + " WHERE name = 'mail'");
+            TestDb.update(ds, "INSERT INTO varde.run_queue (task_id, topic_id, created_at, run_at, stage, identifier) SELECT"
+                + " nextval('varde.task_id_seq'), id, now(), now() + interval '1 hour', 2, 'later' FROM varde.topic WHERE name = 'mail'");
+            try (Connection other = ds.getConnection()) { // whoever has locked a task does not hold up the heartbeat
+                other.setAutoCommit(false);
+                try (Statement st = other.createStatement()) {
+                    st.executeUpdate("UPDATE varde.run_queue SET priority = priority");
+                }
+                heartbeats(varde, 1);
+                other.rollback();
+            }
+            assertThat(varde.health().status()).isEqualTo(VardeHealth.Status.UP);
+            assertThat(TestDb.query(ds, "SELECT id FROM varde.topic WHERE name = 'mail' AND settings_version = 1")).isEqualTo(id);
+            varde.housekeeper.sweep();
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue WHERE lane_key = 'later'")).isEqualTo(1);
+            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "k", "v"));
+            assertRuns("k");
+            assertRuns("follow-up of k");
+        }
+    }
+
+    /** During a rolling deploy, a node of the old release leaves the settings of the new one alone. */
+    @Test
+    void aHeartbeatLeavesNewerSettingsAlone() throws Exception {
+        try (VardeEngine varde = node(true)) {
+            TestDb.update(ds, "UPDATE varde.topic SET settings_version = 7, settings = settings || '{\"retry_max_attempts\": \"9\"}'"
+                + " WHERE name = 'mail'");
+            heartbeats(varde, 2);
+            assertThat(TestDb.query(ds, "SELECT (settings ->> 'retry_max_attempts')::int * 10 + settings_version FROM varde.topic"
+                + " WHERE name = 'mail'")).isEqualTo(97);
         }
     }
 

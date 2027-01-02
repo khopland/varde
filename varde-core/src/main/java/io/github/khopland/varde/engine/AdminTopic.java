@@ -271,7 +271,7 @@ final class AdminTopic implements TopicAdmin {
     }
 
     private @Nullable Integer deleteTopic(Connection conn, String name) throws SQLException {
-        TopicStore.Stored stored = admin.engine.topicStore.lock(conn, name);
+        TopicStore.Stored stored = admin.engine.topicStore.lockToDelete(conn, name);
         if (stored == null) {
             return null;
         }

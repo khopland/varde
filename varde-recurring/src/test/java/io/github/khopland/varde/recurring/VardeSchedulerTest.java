@@ -331,6 +331,36 @@ class VardeSchedulerTest {
         assertThat(statements).isGreaterThan(1);
     }
 
+    /** The other node adds the schedule too. */
+    @Test
+    void registeringANewScheduleWhileAnotherNodeAddsAndFiresItDoesNotFireTheSameTimeTwice() throws Exception {
+        for (int before = 0;; before++) {
+            RecurringSchedule<String> hourly =
+                RecurringSchedule.cron("new" + before, TICKS_TOPIC, "new" + before, "x", "0 * * * *", ZoneOffset.UTC);
+            int addBefore = before;
+            AtomicInteger prepared = new AtomicInteger();
+            AtomicInteger fired = new AtomicInteger();
+            DataSource interrupted = beforeEachStatement(() -> {
+                if (prepared.getAndIncrement() == addBefore) {
+                    scheduler.register(hourly);
+                    Instant due = scheduler.find(hourly.name()).orElseThrow().nextFireAt();
+                    ext.advanceClock(Duration.between(Instant.now().plus(ext.clockOffset()), due).plusSeconds(1));
+                    fired.addAndGet(scheduler.fireDueOnce());
+                }
+            });
+
+            scheduler(interrupted).register(hourly);
+            fired.addAndGet(scheduler.fireDueOnce());
+            if (prepared.get() <= before) { // not interrupted any more
+                assertThat(before).isGreaterThan(1);
+                return;
+            }
+
+            assertThat(fired).as("added and fired before statement %d", before).hasValue(1);
+            scheduler.delete(hourly.name());
+        }
+    }
+
     private DataSource beforeEachStatement(Runnable action) {
         return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
             new Class<?>[] {DataSource.class}, (_, method, args) -> {

@@ -155,7 +155,8 @@ Nothing runs while a task waits, on any node, so it may take months.
   after each. But a task keeps only the latest value of a name, so if two come at once, it sees one of them. Read what matters
   from your own tables.
 - **On a `SINGULAR` topic, a waiting task holds back its key**, as one that waits for a retry does.
-- The value can take 48 kB. `varde.signal` locks the tasks until your transaction ends, so end it soon.
+- The value can take 48 kB. `varde.signal` locks the tasks until your transaction ends, so end it soon. Until then, they neither
+  finish nor run again if their node dies. Other tasks go on.
 - `VardeAdmin.explain` and the dashboard tell what a task waits for. `runNow` wakes it without a signal, `cancel` ends it, and a
   push with `replace` puts a new one in its place.
 - **A dead letter that is revived keeps its signals**, and what has timed out. With a

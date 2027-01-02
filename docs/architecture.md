@@ -123,6 +123,10 @@ It does the same when a claim gets no answer, since Postgres may have committed 
 session that waits for a lock doesn't notice that its client is gone. So the node looks again after 1, 3, 7, 15 and so on
 heartbeats. That finds a late claim within about twice the time it took to commit, and costs next to nothing later on.
 
+Neither a takeover nor a heartbeat waits for a task that an open transaction has locked, such as one that sent it a signal. The node
+leaves that task, goes on with all others, and tries again every second. A task that expires waits likewise for a transaction that
+pushes to its batch.
+
 **Batches.** A batch member is a normal row with `batch_id` set, and its push also adds to its batch's `total_count`
 and `pending_count`, which fails if the batch is sealed. Every statement that finishes tasks returns their batches, and
 the transaction updates each batch's counters once at the end, in id order. A batch whose `pending_count` reaches 0 after

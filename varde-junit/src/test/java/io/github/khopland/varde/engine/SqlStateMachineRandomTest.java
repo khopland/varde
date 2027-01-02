@@ -1341,7 +1341,7 @@ class SqlStateMachineRandomTest {
             } else {
                 int got = op(c -> {
                     engine.db.sql(Sql.load("node/stop")).set("node", node).update(c);
-                    return engine.tasks.settleNodeless(c, node).size();
+                    return engine.tasks.settleNodeless(c, node).settled().size();
                 });
                 NodeState n = Objects.requireNonNull(nodes.get(node));
                 n.stopped = true;

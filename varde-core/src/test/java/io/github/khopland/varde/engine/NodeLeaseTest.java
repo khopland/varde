@@ -12,7 +12,9 @@ import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.ExtensionContext;
 import io.github.khopland.varde.extension.InternalTopic;
 import io.github.khopland.varde.extension.TopicExtension;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /** What a heartbeat does. No other one comes in between here, and workers look for tasks by themselves only once an hour. */
 class NodeLeaseTest {
@@ -190,6 +193,72 @@ class NodeLeaseTest {
             assertThat(ran).isEmpty();
             varde.lease.heartbeat();
             assertRuns("lost");
+        }
+    }
+
+    /** Someone's open transaction, such as one that sent a signal, must not cost the node its lease. */
+    @Test
+    void aHeartbeatDoesNotWaitForALostClaimThatIsLocked() throws Exception {
+        try (VardeEngine varde = node(true)) {
+            TestDb.await(() -> !worker(varde).isBusy());
+            pushWithSql("lost");
+            TestDb.update(ds, "UPDATE varde.run_queue SET stage = 1, claims = 1, node_id = " + varde.nodeId());
+            try (Connection other = ds.getConnection()) {
+                other.setAutoCommit(false);
+                try (Statement st = other.createStatement()) {
+                    st.executeUpdate("UPDATE varde.run_queue SET priority = priority");
+                }
+                varde.lease.suspectLost = true;
+                assertTimeoutPreemptively(Duration.ofSeconds(10), () -> heartbeats(varde, 4));
+                assertThat(varde.isHealthy()).isTrue();
+                assertThat(ran).isEmpty();
+                other.rollback();
+            }
+            assertRuns("lost");
+        }
+    }
+
+    /** As after a failover that lost a topic, which someone has pushed to again in a transaction that is still open. */
+    @Test
+    void aHeartbeatDoesNotWaitForATopicThatIsNotCommitted() throws Exception {
+        try (VardeEngine varde = node(true)) {
+            TestDb.update(ds, "DELETE FROM varde.topic WHERE name = 'mail'");
+            try (Connection other = ds.getConnection()) {
+                other.setAutoCommit(false);
+                varde.topicStore.idOf(other, "mail", null);
+                assertTimeoutPreemptively(Duration.ofSeconds(10), () -> heartbeats(varde, 1));
+                assertThat(varde.lease.isFenced()).isFalse();
+                other.commit();
+            }
+            heartbeats(varde, 1);
+            assertThat(varde.isHealthy()).isTrue();
+            varde.push(TaskDraft.ofInternal("mail", TestDb.STRING, "found", "v"));
+            assertRuns("found");
+        }
+    }
+
+    /** A due task that is still there is locked. To look again at once, over and over, would only keep the database busy. */
+    @Test
+    void theLeaderLooksOnceASecondAtWhatIsLocked() throws Exception {
+        JdbcProbe probe = new JdbcProbe();
+        AtomicInteger looks = new AtomicInteger();
+        try (VardeEngine varde = node(probe.wrap(ds), true, null); Connection other = ds.getConnection()) {
+            assertThat(varde.lease.isLeader()).isTrue();
+            TestDb.await(() -> !worker(varde).isBusy());
+            pushWithSql("due");
+            other.setAutoCommit(false);
+            try (Statement st = other.createStatement()) {
+                TestDb.update(ds, "UPDATE varde.run_queue SET stage = 2, run_at = now() - interval '1 minute'");
+                st.executeUpdate("UPDATE varde.run_queue SET priority = priority");
+            }
+            probe.before = sql -> looks.addAndGet(sql.contains("AS wake_at") ? 1 : 0);
+            varde.housekeeper.dueIn(Duration.ZERO);
+            TestDb.await(() -> looks.get() > 0);
+            long start = System.nanoTime();
+            TestDb.await(() -> looks.get() >= 4);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(1_500));
+            other.rollback();
+            assertRuns("due");
         }
     }
 

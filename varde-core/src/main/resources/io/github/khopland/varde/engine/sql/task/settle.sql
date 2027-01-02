@@ -4,7 +4,8 @@
 -- 0=failed, -1=failed without counting it, -2=later, -3=suspend, -4=its node died, -5=its node stopped, -6=wait for the signal
 -- that detail names, of which the attempt has seen what trace says. If it has got another one, it is ready at once, and
 -- woken_by gets its mark (Signals.WOKEN_BY). A trace of 'unread <mark>' says that the handler has not looked at the one it had.
--- A task that this claim no longer holds returns no row.
+-- A task that this claim no longer holds returns no row. A takeover waits for no lock, and also returns what it had to leave
+-- (settle_locked.sql).
 WITH {{pick}},
 done AS MATERIALIZED (
     SELECT {{> task/finish_columns}}, p.kind, f.failures, f.first_failed_at,
@@ -32,7 +33,7 @@ done AS MATERIALIZED (
     CROSS JOIN LATERAL (
         SELECT r.* FROM varde.run_queue r
         WHERE r.task_id = p.task_id AND r.node_id = p.node_id AND r.claims = p.claims AND r.created_at = p.created_at
-        FOR UPDATE
+        {{lock}}
     ) q
     JOIN varde.topic t ON t.id = q.topic_id
     CROSS JOIN LATERAL (
@@ -108,6 +109,7 @@ follow_up AS (
     RETURNING parent_id, topic_id
 )
 SELECT d.task_id, d.topic_id, d.outcome, d.run_at, f.topic_id AS follow_up,
-       ARRAY(SELECT c.batch_id FROM counted c WHERE c.ready) AS ready_batches
+       ARRAY(SELECT c.batch_id FROM counted c WHERE c.ready) AS ready_batches{{claim}}
 FROM done d
 LEFT JOIN follow_up f ON f.parent_id = d.task_id
+{{locked}}

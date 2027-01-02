@@ -6,9 +6,12 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
@@ -29,6 +32,8 @@ final class Housekeeper {
     static final long MAX_SLEEP_MS = 30_000L;
     /** How much later than the leader the others look, plus up to as much again so that they don't all do so at once. */
     static final long STANDBY_MS = 1_000L;
+    /** How soon it looks again at a task that someone has locked. */
+    private static final long LOCKED_MS = 1_000L;
     private static final Duration SWEEP_INTERVAL = Duration.ofSeconds(30);
     /** How often the others sweep, in case the leader renews its lease but gets nothing else done. */
     private static final Duration STANDBY_SWEEP_INTERVAL = Duration.ofMinutes(5);
@@ -43,6 +48,8 @@ final class Housekeeper {
     private final VardeEngine engine;
     /** Held while a tick runs. */
     final ReentrantLock ticking = new ReentrantLock(true);
+    /** Claims that a takeover left because someone has locked the task. The sweep only finds them for so long after a node stopped. */
+    private final Set<TaskStore.Held> locked = ConcurrentHashMap.newKeySet();
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition sooner = lock.newCondition();
     /** When the loop looks again, as nanoTime; guarded by lock. */
@@ -68,6 +75,14 @@ final class Housekeeper {
 
     Duration until(Instant runAt) {
         return Duration.between(engine.now(), runAt);
+    }
+
+    /** Takes these over once nobody locks them any more. */
+    void tryAgain(Collection<TaskStore.Held> claims) {
+        if (!claims.isEmpty()) {
+            locked.addAll(claims);
+            dueIn(Duration.ofMillis(LOCKED_MS));
+        }
     }
 
     /** Another node has pushed something that is due then, and does no housekeeping itself. */
@@ -108,7 +123,8 @@ final class Housekeeper {
                 Tick tick = tick();
                 if (!tick.isFull()) {
                     long untilWake = tick.wakeAt != null ? Duration.between(tick.now, tick.wakeAt).toMillis() + 1 : MAX_SLEEP_MS;
-                    sleepMs = Math.clamp(untilWake, 20L, MAX_SLEEP_MS);
+                    // What is overdue, and still there, is locked
+                    sleepMs = untilWake < -100L ? LOCKED_MS : Math.clamp(untilWake, 20L, MAX_SLEEP_MS);
                     sleepMs += ThreadLocalRandom.current().nextLong(Math.min(100L, sleepMs / 20) + 1) + standbyMs();
                     if (isSweepDue()) {
                         dueIn(Duration.ofMillis(sleepMs)); // counts from now, however long the sweep takes
@@ -152,19 +168,31 @@ final class Housekeeper {
         try {
             List<TaskStore.Effect> effects = new ArrayList<>();
             List<TaskStore.Settled> settled = new ArrayList<>();
+            List<TaskStore.Held> left = List.copyOf(locked);
+            List<TaskStore.Held> stillLocked = new ArrayList<>();
+            List<Db.Call> calls = new ArrayList<>(List.of(engine.db.planSettings(),
+                engine.db.sql(TaskStore.EXPIRE).set("limit", BATCH), engine.db.sql(PROMOTE).set("limit", BATCH),
+                engine.tasks.settleDeadNodes(), engine.db.sql(NEXT_WAKE)));
+            if (!left.isEmpty()) {
+                calls.add(4, engine.tasks.settleLost(left));
+            }
             Tick tick = engine.tx.auto(conn -> {
-                try (Db.Results results = engine.db.run(conn, List.of(engine.db.planSettings(),
-                        engine.db.sql(TaskStore.EXPIRE).set("limit", BATCH), engine.db.sql(PROMOTE).set("limit", BATCH),
-                        engine.tasks.settleDeadNodes(), engine.db.sql(NEXT_WAKE)))) {
+                try (Db.Results results = engine.db.run(conn, calls)) {
                     results.skip();
                     TaskStore.Effect expired = TaskStore.Effect.of(results.list(TaskStore.Effect::read));
                     TaskStore.Effect promoted = TaskStore.Effect.of(results.list(TaskStore.Effect::read));
                     effects.addAll(List.of(expired, promoted));
-                    settled.addAll(results.list(TaskStore.Settled::read));
+                    for (int i = 4; i < calls.size(); i++) {
+                        TaskStore.Takeover takeover = TaskStore.Takeover.read(results);
+                        settled.addAll(takeover.settled());
+                        stillLocked.addAll(takeover.locked());
+                    }
                     return results.list(rs -> new Tick(promoted.tasks(), expired.tasks(), settled.size(),
                         Db.time(rs, "now"), Db.instant(rs, "wake_at"))).getFirst();
                 }
             });
+            left.forEach(locked::remove);
+            tryAgain(stillLocked);
             effects.forEach(engine::afterEffect);
             engine.afterSettled(settled);
             if (tick.promoted + tick.expired + tick.requeued > 0) {
@@ -186,8 +214,10 @@ final class Housekeeper {
     void sweep() {
         boolean first = !swept;
         attempt("Taking over from stopped nodes", () -> {
-            engine.afterSettled(engine.tx.auto(conn -> engine.tasks.settleNodeless(conn, swept ? -1 : 0)));
+            TaskStore.Takeover takeover = engine.tx.auto(conn -> engine.tasks.settleNodeless(conn, swept ? -1 : 0));
             swept = true;
+            tryAgain(takeover.locked());
+            engine.afterSettled(takeover.settled());
         });
         attempt("Realigning topics", () -> {
             long after = 0L;

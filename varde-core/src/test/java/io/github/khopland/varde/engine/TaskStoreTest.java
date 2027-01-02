@@ -488,60 +488,6 @@ class TaskStoreTest {
         assertThat(count("SELECT count(*) FROM varde.run_queue WHERE cancel_requested_at IS NOT NULL AND task_id = " + task)).isEqualTo(1);
     }
 
-    /** Deleting a topic while a batch push waits on task_batch must not double-count total_count/pending_count on retry. */
-    @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = { false, true })
-    void batchPushDoesNotDoubleCountWhenTopicIsDeletedDuringBatchJoin(boolean inCallerTransaction) throws Exception {
-        String topicName = "batch-unjoin-" + inCallerTransaction;
-        try (Varde varde = Varde.builder(ds).nodeName("n-unjoin-" + inCallerTransaction)
-                .migrateSchema(false).listenNotifications(false).producerOnly()
-                .internalTopic(InternalTopic.producerOnly(topicName, TestDb.STRING, TopicOptions.defaults()))
-                .build()) {
-            varde.start();
-            long batch = varde.batches().create("unjoin-" + inCallerTransaction).open();
-            TaskDraft<String> draft = TaskDraft.ofInternal(topicName, TestDb.STRING, "k1", "v").toBuilder().batch(batch).build();
-
-            try (Connection blocker = ds.getConnection()) {
-                blocker.setAutoCommit(false);
-                try (Statement st = blocker.createStatement()) {
-                    st.execute("SELECT 1 FROM varde.task_batch WHERE batch_id = " + batch + " FOR UPDATE");
-                }
-                CompletableFuture<PushResult> pushing = CompletableFuture.supplyAsync(() -> {
-                    if (!inCallerTransaction) {
-                        return varde.push(draft);
-                    }
-                    try (Connection caller = ds.getConnection()) {
-                        caller.setAutoCommit(false);
-                        PushResult res = varde.on(caller).push(draft);
-                        caller.commit();
-                        return res;
-                    } catch (SQLException e) {
-                        throw new RuntimeException(e);
-                    }
-                });
-                TestDb.awaitLockWait(ds);
-                TestDb.update(ds, "DELETE FROM varde.topic WHERE name = '" + topicName + "'");
-                blocker.commit();
-                PushResult pushed = pushing.get(10, TimeUnit.SECONDS);
-                assertThat(pushed.taskId()).isPositive();
-            }
-
-            io.github.khopland.varde.BatchInfo info = varde.batches().get(batch).orElseThrow();
-            assertThat(info.total()).as("total_count after missing-topic retry").isEqualTo(1);
-            assertThat(info.pending()).as("pending_count after missing-topic retry").isEqualTo(1);
-            assertThat(varde.batches().seal(batch)).isTrue();
-            int topicId = (int) count("SELECT id FROM varde.topic WHERE name = '" + topicName + "'");
-            long node = node();
-            List<ClaimedRow> claimed = claim(topicId, 0, node, 1);
-            assertThat(claimed).hasSize(1);
-            settle(claimed.getFirst().taskId(), claimed.getFirst().claimToken(), 1, null);
-            assertThat(engine.batchStore.complete(conn, List.of(batch)).tasks()).isEqualTo(1);
-            io.github.khopland.varde.BatchInfo done = varde.batches().get(batch).orElseThrow();
-            assertThat(done.state()).isEqualTo(io.github.khopland.varde.BatchInfo.State.COMPLETED);
-            assertThat(done.pending()).isZero();
-        }
-    }
-
     // ---- one round trip ----
 
     @Test
@@ -556,7 +502,7 @@ class TaskStoreTest {
         assertThat(TaskStore.isSingleStatement(List.of(deb, debounced("b", "v", 1_000_000L, 5_000_000L)))).isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(new EncodedPush("a", "text", null, null, null, Insertion.APPEND,
             (short) 0, null, null, null, null, null, null, null, null, false, null, 7L, false, null))))
-            .as("a single batch push stays one round trip; missing-topic retries undo BATCH_JOIN").isTrue();
+            .as("a push to a batch stays one round trip").isTrue();
         assertThat(TaskStore.isSingleStatement(List.of(merging("a", null, NEXT)))).as("a merge reads the task first").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(plain, once))).as("the same identifier").isFalse();
         assertThat(TaskStore.isSingleStatement(List.of(coalesce("a"), deb))).as("coalesce then debounce on same identifier").isFalse();

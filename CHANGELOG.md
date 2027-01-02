@@ -132,6 +132,8 @@ schema; the release's section says what changed and what to do about it.
   seconds for each 100,000 tasks.
 - A batch could complete without its `onComplete` task. It happened if the task's topic, which no running node handled, was deleted
   while the transaction that created the batch was still open. The deletion now waits for that transaction, and is then refused.
+- A batch could wait for ever for tasks that were gone, if their topic was deleted while they were pushed into it from an open transaction,
+  or from a producer that lost its connection just then. The deletion now waits for the push, and is then refused.
 - After a failover that lost the commit in which a node had stored new [settings of a topic](docs/tasks.md#options), the old ones
   applied until a node started, and `varde.health()` said `DEGRADED`. The next heartbeat now stores them again.
 - A cron schedule could fire twice for the same time, if a node that started registered it just as another node fired it.

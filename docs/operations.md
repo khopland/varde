@@ -278,7 +278,7 @@ deletes batches that finished more than `batchRetention` (default 30 days) ago.
 override and the cluster-wide rate-limit buckets kept for it. It throws `TopicInUseException` while this node
 registers the topic, while another running node handles it, while tasks are queued, while a schedule targets it, while
 a batch that has not completed would push its `onComplete` task to it, or while another topic names it in `onDeadLetter`.
-If an open transaction is just creating such a batch, the call waits until it ends.
+If an open transaction is just creating such a batch, or pushing to the topic into a batch, the call waits until it ends.
 Postgres does not know which nodes only push to a topic, so redeploy those without it first: a node that still pushes to
 it creates it again.
 Topic ids are never reused. Topics are meant for kinds of work, not per-tenant queues: each topic has its own workers,

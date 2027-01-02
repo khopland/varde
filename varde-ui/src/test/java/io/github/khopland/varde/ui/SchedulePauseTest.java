@@ -3,6 +3,7 @@ package io.github.khopland.varde.ui;
 
 import io.github.khopland.varde.TopicRef;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,6 +19,8 @@ import io.github.khopland.varde.recurring.VardeScheduler;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -80,5 +83,44 @@ class SchedulePauseTest {
 
             assertThat(nextFires().get("hourly")).isEqualTo(registered);
         }
+    }
+
+    /** The scheduler works out the next time after the resume, so nothing may forget when that was. */
+    @ParameterizedTest
+    @ValueSource(strings = {"nothing", "register", "triggerNow", "Run now", "Resume", "Pause and Resume"})
+    void aTimeThatCameAfterAResumeFromTheDashboardStillFires(String meanwhile) throws Exception {
+        RecurringSchedule<String> yearly =
+            RecurringSchedule.cron("yearly", TICKS_TOPIC, "yearly", "x", "0 0 1 1 *", ZoneOffset.UTC);
+        try (VardeScheduler scheduler = new VardeScheduler(
+                 ext.dataSource(), ext.varde(), PayloadCodecs.builtIn(), () -> Duration.ZERO);
+             Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            scheduler.register(yearly);
+            Instant next = nextFires().get("yearly");
+            resumeOverdueTwoYearsAgo(st);
+
+            switch (meanwhile) {
+                case "nothing" -> {}
+                case "register" -> scheduler.register(yearly);
+                case "triggerNow" -> scheduler.triggerNow("yearly");
+                case "Run now" -> UiQueries.runScheduleNow(ext.dataSource(), ext.varde(), "yearly");
+                case "Resume" -> UiQueries.setSchedulePaused(ext.dataSource(), "yearly", false);
+                case "Pause and Resume" -> {
+                    UiQueries.setSchedulePaused(ext.dataSource(), "yearly", true);
+                    UiQueries.setSchedulePaused(ext.dataSource(), "yearly", false);
+                }
+                default -> throw new IllegalArgumentException(meanwhile);
+            }
+
+            // Paused again, it skips that time like any other that passed before the next resume
+            assertThat(scheduler.fireDueOnce()).isEqualTo(meanwhile.equals("Pause and Resume") ? 0 : 1);
+            assertThat(nextFires().get("yearly")).isEqualTo(next);
+        }
+    }
+
+    private void resumeOverdueTwoYearsAgo(Statement st) throws SQLException {
+        UiQueries.setSchedulePaused(ext.dataSource(), "yearly", true);
+        st.execute("UPDATE varde.schedule SET next_fire_at = now() - interval '3 years'");
+        UiQueries.setSchedulePaused(ext.dataSource(), "yearly", false);
+        st.execute("UPDATE varde.schedule SET updated_at = now() - interval '2 years'");
     }
 }

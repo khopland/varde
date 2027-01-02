@@ -33,6 +33,8 @@ import io.github.khopland.varde.junit.VardeExtension;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -291,6 +293,57 @@ class VardeSchedulerTest {
                 assertThat(ticks.ran).as("hour %d", hour).hasValue(hour);
             }
         }
+    }
+
+    /** Another node fires the schedule before the first, the second, ... statement of a node that registers it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"0 * * * *", "0,30 * * * *"})
+    void registeringWhileAnotherNodeFiresDoesNotFireTheSameTimeTwice(String registered) throws Exception {
+        int statements = Integer.MAX_VALUE;
+        for (int before = 0; before < statements; before++) {
+            String name = "s" + before;
+            scheduler.register(RecurringSchedule.cron(name, TICKS_TOPIC, name, "x", "0 * * * *", ZoneOffset.UTC));
+            Instant due = nextFireAt(name);
+            int fireBefore = before;
+            AtomicInteger prepared = new AtomicInteger();
+            AtomicInteger fired = new AtomicInteger();
+            DataSource interrupted = beforeEachStatement(() -> {
+                if (prepared.getAndIncrement() == fireBefore) {
+                    ext.advanceClock(Duration.between(Instant.now().plus(ext.clockOffset()), due).plusSeconds(1));
+                    fired.addAndGet(scheduler.fireDueOnce());
+                }
+            });
+
+            scheduler(interrupted).register(
+                RecurringSchedule.cron(name, TICKS_TOPIC, name, "x", registered, ZoneOffset.UTC));
+            fired.addAndGet(scheduler.fireDueOnce());
+
+            if (registered.equals("0 * * * *")) {
+                assertThat(fired).as("fired before statement %d", before).hasValue(1);
+            } else {
+                // A time that was due but had not fired is dropped with the old expression
+                assertThat(fired.get()).as("fired before statement %d", before).isLessThanOrEqualTo(1);
+            }
+            assertThat(nextFireAt(name)).isAfter(due);
+            scheduler.delete(name);
+            statements = prepared.get();
+        }
+        assertThat(statements).isGreaterThan(1);
+    }
+
+    private DataSource beforeEachStatement(Runnable action) {
+        return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
+            new Class<?>[] {DataSource.class}, (_, method, args) -> {
+                Object result = method.invoke(ext.dataSource(), args);
+                return !(result instanceof Connection conn) ? result
+                    : Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] {Connection.class},
+                        (_, connMethod, connArgs) -> {
+                            if (connMethod.getName().equals("prepareStatement")) {
+                                action.run();
+                            }
+                            return connMethod.invoke(conn, connArgs);
+                        });
+            });
     }
 
     private void registerHourly(String name) {

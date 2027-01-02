@@ -214,7 +214,8 @@ final class UiQueries {
     /**
      * Resuming skips the times that passed while the schedule was paused, as {@code VardeScheduler.resume} does. An
      * overdue fixed rate moves to its next slot here; an overdue cron schedule gets the {@code epoch} marker, and the
-     * scheduler works out its next time after {@code updated_at} (this module cannot evaluate cron).
+     * scheduler works out its next time after {@code updated_at} (this module cannot evaluate cron). Until it has, nothing
+     * else may change {@code updated_at}.
      */
     static boolean setSchedulePaused(DataSource ds, String name, boolean paused) {
         String sql = paused
@@ -229,7 +230,7 @@ final class UiQueries {
                                * (floor(extract(epoch FROM now() - COALESCE(phase_at, next_fire_at)) * 1000 / interval_ms) + 1))
                        END,
                        phase_at = CASE WHEN NOT paused OR next_fire_at > now() THEN phase_at END,
-                       updated_at = now()
+                       updated_at = CASE WHEN NOT paused AND next_fire_at = 'epoch' THEN updated_at ELSE now() END
                  WHERE name = ?
                 """;
         return withStatement(ds, sql, ps -> ps.setString(1, name), "Failed to update schedule pause state",
@@ -244,7 +245,9 @@ final class UiQueries {
         VardeEngine engine = varde instanceof VardeEngine e ? e : null;
         EncodedPusher pusher = new EncodedPusher(engine != null ? engine::clockOffset : () -> Duration.ZERO);
         String sql = """
-            UPDATE varde.schedule SET last_fired_at = ?, updated_at = ? WHERE name = ?
+            UPDATE varde.schedule
+               SET last_fired_at = ?, updated_at = CASE WHEN next_fire_at = 'epoch' THEN updated_at ELSE ? END
+             WHERE name = ?
             RETURNING topic_name, identifier, content_type, payload, headers::text
             """;
         String topic = ExtensionJdbc.<@Nullable String>inTransaction(ds, "Failed to run schedule " + name, conn -> {

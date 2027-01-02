@@ -130,6 +130,9 @@ schema; the release's section says what changed and what to do about it.
   while the transaction that created the batch was still open. The deletion now waits for that transaction, and is then refused.
 - After a failover that lost the commit in which a node had stored new [settings of a topic](docs/tasks.md#options), the old ones
   applied until a node started, and `varde.health()` said `DEGRADED`. The next heartbeat now stores them again.
+- A cron schedule could fire twice for the same time, if a node that started registered it just as another node fired it.
+- A cron schedule that was overdue when it was resumed in the dashboard could skip its next time. It happened if, before the scheduler
+  had looked at it again, that time came and then a node started, or someone clicked **Run now** or **Resume**, or called `triggerNow`.
 - `VardeAdmin.diagnose()` names the session whose transaction keeps Postgres from cleaning up, when its database user may not see
   what others do. It could name one that had only taken a snapshot since. And it no longer blames Postgres's own
   autovacuum, whose launcher it could take for a standby, while another transaction was open for long.

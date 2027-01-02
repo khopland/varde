@@ -52,7 +52,11 @@ final class PushPath {
     }
 
     /** What {@link #write} did. {@code woken} are topics that got an onComplete task. */
-    record Pushed(Prepared prepared, int topicId, List<PushResult> results, Set<Integer> woken, TaskStore.PushWake wake) {}
+    record Pushed(Prepared prepared, int topicId, List<PushResult> results, Set<Integer> woken, TaskStore.PushWake wake) {
+        Pushed waking(Set<Integer> topics) {
+            return new Pushed(prepared, topicId, results, topics, wake);
+        }
+    }
 
     <T> List<PushResult> push(CallerTx caller, List<TaskDraft<T>> drafts) {
         if (Objects.requireNonNull(drafts, "drafts").isEmpty()) {
@@ -238,10 +242,16 @@ final class PushPath {
     }
 
     Pushed write(Connection conn, Prepared prepared, boolean synchronousCommit) throws SQLException {
+        List<Long> readyBatches = new ArrayList<>();
+        Pushed pushed = write(conn, prepared, synchronousCommit, readyBatches);
+        return readyBatches.isEmpty() ? pushed : pushed.waking(engine.batchStore.complete(conn, readyBatches).topics());
+    }
+
+    /** Leaves {@code readyBatches} to the caller, to complete once all pushes are written: one of them may still join such a batch. */
+    Pushed write(Connection conn, Prepared prepared, boolean synchronousCommit, List<Long> readyBatches) throws SQLException {
         String topic = prepared.topic;
         Integer cached = engine.topicIds.get(topic);
         int topicId = cached != null ? cached : engine.topicStore.idOf(conn, topic, engine.registeredTopicOptions(topic));
-        List<Long> readyBatches = new ArrayList<>();
         TaskStore.PushWake wake = new TaskStore.PushWake();
         List<PushResult> results;
         try {
@@ -252,8 +262,7 @@ final class PushPath {
             topicId = engine.topicStore.idOf(conn, topic, engine.registeredTopicOptions(topic));
             results = writeChunks(conn, topicId, prepared.items, synchronousCommit, readyBatches, wake);
         }
-        Set<Integer> woken = readyBatches.isEmpty() ? Set.of() : engine.batchStore.complete(conn, readyBatches).topics();
-        return new Pushed(prepared, topicId, results, woken, wake);
+        return new Pushed(prepared, topicId, results, Set.of(), wake);
     }
 
     private void emit(Prepared prepared, List<PushResult> results) {

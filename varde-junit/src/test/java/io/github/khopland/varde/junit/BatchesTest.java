@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -126,6 +127,21 @@ class BatchesTest {
         assertThat(done.payload()).isEqualTo("payload-import");
         assertThat(done.batchId()).isNull();
         VardeAssertions.assertThat(done.batchSummary()).hasName("import").hasTotal(5).allSucceeded();
+    }
+
+    /** A failover to a standby that lacks the last commits sets the sequence back too. */
+    @Test
+    void theIdOfABatchThatAFailoverLostIsNotUsedAgain() throws SQLException {
+        long lost = openBatch("lost");
+        try (Connection conn = ext.dataSource().getConnection(); Statement st = conn.createStatement()) {
+            st.execute("DELETE FROM varde.task_batch");
+            st.execute("SELECT setval('varde.task_batch_batch_id_seq', 1, false)");
+        }
+        for (int i = 0; i < 20; i++) {
+            assertThat(openBatch("next-" + i)).isNotEqualTo(lost).isGreaterThan(lost);
+        }
+        assertThatThrownBy(() -> batches().seal(lost)).hasMessageContaining("does not exist");
+        assertThat(lost).as("a number that JavaScript can hold").isLessThan(1L << 53);
     }
 
     @Test

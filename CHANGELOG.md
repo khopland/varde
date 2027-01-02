@@ -121,6 +121,17 @@ schema; the release's section says what changed and what to do about it.
 - `VardeAdmin.diagnose()` names the session whose transaction keeps Postgres from cleaning up, when its database user may not see
   what others do. It could name one that had only taken a snapshot since. And it no longer blames Postgres's own
   autovacuum, whose launcher it could take for a standby, while another transaction was open for long.
+- A [signal](docs/long-tasks.md#wait-for-a-signal) was lost if it came before an attempt whose handler returned `Decision.waitFor`
+  without calling `task.signal` first, and the task waited until the timeout. Now the handler runs again at once. If it still doesn't
+  look at the signal, the attempt fails with a message that says so, and is retried as usual. A handler that looks in its own tables
+  when a signal wakes it works as before.
+- A dead letter that was revived with a new payload kept the signals of the old one, so the handler could take an old payment for a
+  new one, or an old timeout, after which `varde.signal` no longer reached it. It now starts without any.
+- A task could not commit, and became a dead letter in the end, if it replaced the last waiting task of its batch and then pushed a
+  follow-up into the batch on another topic. The batch was completed in between.
+- After a failover to a standby that lacked the last commits, a new batch could get the id of one that was lost, and whoever had
+  opened the lost one pushed into, sealed or cancelled the new one. The ids of batches are now large numbers that don't come back.
+  They still grow, and fit in the numbers of JavaScript.
 - A follow-up task was lost if `task.saveCursor` had written it in the handler's transaction, and that went back to an earlier
   savepoint before it committed. Spring does so when a nested transaction (`PROPAGATION_NESTED`) rolls back. The follow-ups and
   `task.onCommit` hooks now wait again for the next save or the task's success.

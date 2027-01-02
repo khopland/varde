@@ -758,7 +758,7 @@ final class TopicWorker<T> {
         @Override
         public void finish(List<ActiveTaskHandle<T>> tasks, Decision decision) {
             for (ActiveTaskHandle<T> task : tasks) {
-                task.decision = runner.classify(task.ended(decision));
+                task.decision = runner.classify(Signals.checkRead(task, task.ended(decision)));
             }
             lock.lock();
             try {

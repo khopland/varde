@@ -32,24 +32,26 @@ final class TaskStore {
     static final Sql SAVE_ONCE = Sql.load("task/save_once");
     static final Sql SIGNAL = Sql.load("task/signal");
     static final Sql COMPLETE = Sql.load("task/complete");
-    static final Sql SETTLE = Sql.load("task/settle", "pick", """
+    /** Claims as parameters, which {@link #claims} sets. */
+    private static final String CLAIMS = "unnest(:ids::bigint[], :nodes::bigint[], :claims::int[], :created::bigint[]";
+    static final Sql SETTLE = Sql.load("task/settle", "lock", "FOR UPDATE", "claim", "", "locked", "", "pick", """
         picked AS (
             SELECT d.*, 'epoch'::timestamptz + interval '1 microsecond' * d.created_us AS created_at
-            FROM unnest(:ids::bigint[], :nodes::bigint[], :claims::int[], :created::bigint[], :kinds::smallint[], :details::text[],
+            FROM %s, :kinds::smallint[], :details::text[],
                         :traces::text[], :signatures::text[], :delays::bigint[])
-                AS d(task_id, node_id, claims, created_us, kind, detail, trace, signature, delay_us))""");
-    private static final Sql SETTLE_DEAD_NODES = Sql.load("task/settle", "pick", """
+                AS d(task_id, node_id, claims, created_us, kind, detail, trace, signature, delay_us))""".formatted(CLAIMS));
+    private static final Sql SETTLE_DEAD_NODES = takeover("""
         dead AS (UPDATE varde.node n SET stopped_at = :clock WHERE n.stopped_at IS NULL AND n.expires_at < :clock RETURNING n.id),
-        picked AS (SELECT q.task_id, q.node_id, q.claims, q.created_at, -4 AS kind, NULL::text AS detail, NULL::text AS trace,
-            NULL::text AS signature, 0::bigint AS delay_us FROM varde.run_queue q
-            WHERE (SELECT count(*) > 0 FROM dead) AND q.node_id = ANY (ARRAY(SELECT d.id FROM dead d)))""");
+        """, "-4", "(SELECT count(*) > 0 FROM dead) AND q.node_id = ANY (ARRAY(SELECT d.id FROM dead d))");
     private static final Sql JIT_OFF = Sql.load("housekeeping/jit_off");
-    private static final Sql SETTLE_NODELESS = Sql.load("task/settle", "pick", """
-        picked AS (SELECT q.task_id, q.node_id, q.claims, q.created_at, CASE WHEN q.node_id = :node::bigint THEN -5 ELSE -4 END AS kind,
-            NULL::text AS detail, NULL::text AS trace, NULL::text AS signature, 0::bigint AS delay_us FROM varde.run_queue q
-            WHERE q.node_id IS NOT NULL
+    private static final Sql SETTLE_NODELESS = takeover("", "CASE WHEN q.node_id = :node::bigint THEN -5 ELSE -4 END", """
+        q.node_id IS NOT NULL
               AND (:node::bigint >= 0 OR EXISTS (SELECT 1 FROM varde.node n WHERE n.stopped_at > :clock - interval '10 minutes'))
-              AND NOT EXISTS (SELECT 1 FROM varde.node n WHERE n.id = q.node_id AND n.stopped_at IS NULL))""");
+              AND NOT EXISTS (SELECT 1 FROM varde.node n WHERE n.id = q.node_id AND n.stopped_at IS NULL)""");
+    private static final Sql SETTLE_LOST = takeover("", "-4", """
+        q.task_id = ANY (:ids::bigint[]) AND (q.task_id, q.node_id, q.claims, q.created_at) IN (
+                SELECT d.task_id, d.node_id, d.claims, 'epoch'::timestamptz + interval '1 microsecond' * d.created_us
+                FROM %s) AS d(task_id, node_id, claims, created_us))""".formatted(CLAIMS));
 
     static final Sql PUSH = push("false", "");
     static final Sql PUSH_COALESCE = push("true", """
@@ -80,8 +82,19 @@ final class TaskStore {
     private static final Sql SUPERSEDE_WAITING = supersede("0, 2");
     static final Sql CANCEL_PENDING = cancelPending("");
     static final Sql CANCEL_PENDING_REPLACEABLE = cancelPending(" AND q.replaceable");
-    static final Sql EXPIRE = finish("3", "q.expires_at IS NOT NULL AND q.stage IN (0, 2) AND q.expires_at <= :now",
+    static final Sql EXPIRE = finish("3", "q.expires_at IS NOT NULL AND q.stage IN (0, 2) AND q.expires_at <= :now "
+            // A push to the batch locks it until its transaction ends, and nothing else may wait for that
+            + "AND (q.batch_id IS NULL OR EXISTS (SELECT 1 FROM varde.task_batch b WHERE b.batch_id = q.batch_id FOR UPDATE SKIP LOCKED))",
         "q.expires_at", "SKIP LOCKED");
+
+    /** Puts back the claims that match {@code where}, and waits for no lock: see {@link Takeover}. */
+    private static Sql takeover(String before, String kind, String where) {
+        return Sql.load("task/settle", "lock", "{{> task/takeover_lock}}",
+            "claim", ", NULL::bigint AS node_id, NULL::int AS claims, NULL::timestamptz AS created_at",
+            "locked", "{{> task/settle_locked}}", "pick", before + """
+                picked AS (SELECT q.task_id, q.node_id, q.claims, q.created_at, %s AS kind, NULL::text AS detail, NULL::text AS trace,
+                    NULL::text AS signature, 0::bigint AS delay_us FROM varde.run_queue q WHERE %s)""".formatted(kind, where));
+    }
 
     /** By id, but without reading the whole primary key for it, which Postgres would rather do than sort. */
     static final String BY_ID = "q.task_id + 0";
@@ -726,20 +739,35 @@ final class TaskStore {
     }
 
     /**
-     * Puts back everything that stopped and removed nodes still hold. {@code node} is one that just stopped, 0 for none,
-     * or -1 to look only when a node stopped lately, because this reads the whole queue.
+     * What a takeover put back, and the claims that it left because someone has locked the task. Waiting for them would stop
+     * all other housekeeping, or the heartbeat, for as long as an open transaction likes. {@link Housekeeper} tries them again.
      */
-    List<Settled> settleNodeless(Connection conn, long node) throws SQLException {
-        try (Db.Results rs = db.run(conn, List.of(db.sql(JIT_OFF), db.sql(SETTLE_NODELESS).set("node", node)))) {
-            rs.skip();
-            return rs.list(Settled::read);
+    record Takeover(List<Settled> settled, List<Held> locked) {
+        static Takeover read(Db.Results results) throws SQLException {
+            Takeover takeover = new Takeover(new ArrayList<>(), new ArrayList<>());
+            results.list(rs -> {
+                Instant createdAt = Db.instant(rs, "created_at");
+                return createdAt == null ? takeover.settled.add(Settled.read(rs))
+                    : takeover.locked.add(new Held(rs.getLong("task_id"), rs.getLong("node_id"), rs.getInt("claims"), createdAt));
+            });
+            return takeover;
         }
     }
 
-    /** Puts back tasks of this node that it does not know of. */
-    List<Settled> settleLost(Connection conn, List<Held> lost) throws SQLException {
-        return claims(SETTLE, lost).column("kinds", lost, _ -> (short) -4).set("details", null).set("traces", null)
-            .set("signatures", null).column("delays", lost, _ -> 0L).list(conn, Settled::read);
+    /**
+     * Puts back everything that stopped and removed nodes still hold. {@code node} is one that just stopped, 0 for none,
+     * or -1 to look only when a node stopped lately, because this reads the whole queue.
+     */
+    Takeover settleNodeless(Connection conn, long node) throws SQLException {
+        try (Db.Results rs = db.run(conn, List.of(db.sql(JIT_OFF), db.sql(SETTLE_NODELESS).set("node", node)))) {
+            rs.skip();
+            return Takeover.read(rs);
+        }
+    }
+
+    /** Puts back claims of this node that it does not know of, and ones that an earlier takeover left. */
+    Db.Call settleLost(List<Held> lost) {
+        return claims(SETTLE_LOST, lost);
     }
 
     private Db.Call claims(Sql sql, List<Held> claims) {

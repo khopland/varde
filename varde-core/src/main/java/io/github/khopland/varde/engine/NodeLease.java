@@ -33,6 +33,7 @@ final class NodeLease {
     private static final Sql HELD = Sql.load("node/held");
     private static final Sql STOP = Sql.load("node/stop");
     private static final Sql TOPICS = Sql.load("node/topics");
+    private static final Sql LOCK_TIMEOUT = Sql.load("node/lock_timeout");
 
     /** The most tasks whose progress one heartbeat sends. */
     private static final int MAX_PROGRESS_ENTRIES = 1_000;
@@ -334,6 +335,7 @@ final class NodeLease {
         }
         Map<TopicWorker<?>, Integer> declared = new HashMap<>();
         EngineTx.<@Nullable Void>run(engine.heartbeatDataSource::getConnection, false, new EngineTx.Attempt(), conn -> {
+            engine.db.sql(LOCK_TIMEOUT).list(conn, rs -> rs.getString(1)); // who pushed to one may not have committed it yet
             // In the same order on every node, as this locks them
             for (TopicWorker<?> worker : homeless.stream().sorted(Comparator.comparing(worker -> worker.topic)).toList()) {
                 declared.put(worker, engine.topicStore.ensure(conn, worker.topic, worker.options));
@@ -439,9 +441,15 @@ final class NodeLease {
             });
         lost = held;
         if (!twice.isEmpty()) {
-            List<TaskStore.Settled> settled = engine.tx.heartbeat(conn -> engine.tasks.settleLost(conn, twice));
-            VardeEngine.log.warn("Node {} put back {} task(s) that it had lost track of", id, settled.size());
-            engine.afterSettled(settled);
+            TaskStore.Takeover takeover = engine.tx.heartbeat(conn -> {
+                try (Db.Results results = engine.db.run(conn, List.of(engine.tasks.settleLost(twice)))) {
+                    return TaskStore.Takeover.read(results);
+                }
+            });
+            VardeEngine.log.warn("Node {} put back {} task(s) that it had lost track of{}", id, takeover.settled().size(),
+                takeover.locked().isEmpty() ? "" : ", and will put back " + takeover.locked().size() + " more once nobody locks them");
+            engine.housekeeper.tryAgain(takeover.locked());
+            engine.afterSettled(takeover.settled());
         }
     }
 
@@ -459,7 +467,7 @@ final class NodeLease {
             if (id > 0) {
                 engine.afterSettled(engine.tx.heartbeat(conn -> {
                     engine.db.sql(STOP).set("node", id).update(conn);
-                    return engine.tasks.settleNodeless(conn, id);
+                    return engine.tasks.settleNodeless(conn, id).settled(); // another node's sweep takes those that are locked
                 }));
             }
         } finally {

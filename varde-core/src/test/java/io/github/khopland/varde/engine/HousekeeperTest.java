@@ -9,7 +9,9 @@ import io.github.khopland.varde.TopicOptions;
 import io.github.khopland.varde.Varde;
 import io.github.khopland.varde.VardeObserver;
 import io.github.khopland.varde.extension.InternalTopic;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -20,10 +22,12 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /** What housekeeping finds to do. The node has not started, so that nothing else does any of it. */
 class HousekeeperTest {
@@ -91,6 +95,69 @@ class HousekeeperTest {
         assertThat(varde.runHousekeepingOnce()).isEqualTo(3);
         assertThat(heard).as("promoted, expired, put back").containsExactly("1 0 0", "0 2 0", "0 0 3");
         assertThat(count("run_queue WHERE stage = 0 AND node_id IS NULL")).isEqualTo(1 + 3);
+    }
+
+    /** Runs {@code work} while an open transaction has locked what {@code sql} changes. */
+    private void whileLocked(String sql, Executable work) throws SQLException {
+        try (Connection other = ds.getConnection()) {
+            other.setAutoCommit(false);
+            try (Statement st = other.createStatement()) {
+                assertThat(st.executeUpdate(sql)).isPositive();
+            }
+            assertTimeoutPreemptively(Duration.ofSeconds(10), work);
+            other.rollback();
+        }
+    }
+
+    /** An open transaction, such as one that sent a signal, holds up the task that it has locked and no other. */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aLockedTaskOfADeadNodeHoldsUpNothingElse(boolean found) throws Exception {
+        long dead = goneNode("1 second", found ? "now()" : "NULL");
+        queue(3, "stage, claims, node_id", "1, 1, " + dead);
+        queue(1, "stage", "2");
+        whileLocked("UPDATE varde.run_queue SET priority = 0 WHERE identifier = 'k2'", () -> {
+            if (found) {
+                varde.housekeeper.sweep();
+            }
+            varde.runHousekeepingOnce();
+            assertThat(count("run_queue WHERE stage = 0 AND node_id IS NULL")).isEqualTo(2 + 1);
+            varde.runHousekeepingOnce();
+            // Longer than a sweep looks for what a stopped node left
+            TestDb.update(ds, "UPDATE varde.node SET stopped_at = now() - interval '1 hour'");
+            varde.housekeeper.sweep();
+        });
+        assertThat(varde.runHousekeepingOnce()).isEqualTo(1);
+        assertThat(count("run_queue WHERE stage = 0 AND node_id IS NULL AND lease_requeues = 1")).isEqualTo(3);
+        assertThat(varde.runHousekeepingOnce()).isZero();
+    }
+
+    /** It is not taken from a node that got it in the meantime. */
+    @Test
+    void aLockedTaskThatSomeoneElseTookIsLeftAlone() throws Exception {
+        queue(1, "stage, claims, node_id", "1, 1, " + goneNode("1 second", "NULL"));
+        whileLocked("UPDATE varde.run_queue SET priority = 0", () -> varde.runHousekeepingOnce());
+        TestDb.update(ds, "UPDATE varde.run_queue SET claims = 2");
+        assertThat(varde.runHousekeepingOnce()).isZero();
+        assertThat(count("run_queue WHERE claims = 2 AND node_id IS NOT NULL")).isEqualTo(1);
+    }
+
+    /** A push to a batch locks the batch, which counts the members that end. */
+    @Test
+    void aLockedBatchHoldsUpOnlyItsOwnMembersThatEnd() throws Exception {
+        long batch = TestDb.query(ds, "WITH b AS (INSERT INTO varde.task_batch (name, created_at, total_count, pending_count)"
+            + " VALUES ('b', now(), 4, 4) RETURNING batch_id) SELECT batch_id FROM b");
+        long dead = goneNode("1 second", "NULL");
+        queue(1, "batch_id, expires_at", batch + ", now() - interval '1 second'");
+        queue(1, "expires_at", "now() - interval '1 second'");
+        queue(1, "batch_id, stage, claims, node_id", batch + ", 1, 1, " + dead);
+        queue(1, "batch_id, stage, claims, node_id, cancel_requested_at", batch + ", 1, 1, " + dead + ", now()");
+        queue(1, "batch_id, stage, claims, node_id, lease_requeues", batch + ", 1, 1, " + dead + ", 5");
+        whileLocked("UPDATE varde.task_batch SET total_count = 5", () ->
+            assertThat(varde.runHousekeepingOnce()).as("the other that expired, and the one that runs again").isEqualTo(2));
+        assertThat(varde.runHousekeepingOnce()).isEqualTo(3);
+        assertThat(TestDb.query(ds, "SELECT pending_count * 1000 + expired_count * 100 + cancelled_count * 10 + dead_letter_count"
+            + " FROM varde.task_batch")).isEqualTo(1_111);
     }
 
     @Test

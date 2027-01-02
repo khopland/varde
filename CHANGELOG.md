@@ -118,6 +118,14 @@ schema; the release's section says what changed and what to do about it.
   - a claim lost its connection, and Postgres committed it only after the node had looked for it, as when it waited for a lock
   - a failover lost a `task.complete()` while the handler went on
   - a claim lost its connection just as the node got a new id, or as another of its claims lost a race for a key
+- One open transaction could stop much more than the task that it had locked, as `varde.signal` does:
+  - If the node that ran the task died, no node made delayed tasks or retries ready, or took over from other dead nodes, until that
+    transaction ended. A transaction that pushed to a batch could do the same when members of the batch expired.
+  - If a node had lost track of its claim of the task, its heartbeat waited too. The node lost its lease, and what it ran was
+    interrupted and ran again. After a failover that lost a topic, a push to that topic could do so as well.
+
+  Only the locked task waits now.
+- Housekeeping no longer looks up to 50 times a second for a due task that is locked, but once.
 - `VardeAdmin.diagnose()` names the session whose transaction keeps Postgres from cleaning up, when its database user may not see
   what others do. It could name one that had only taken a snapshot since. And it no longer blames Postgres's own
   autovacuum, whose launcher it could take for a standby, while another transaction was open for long.

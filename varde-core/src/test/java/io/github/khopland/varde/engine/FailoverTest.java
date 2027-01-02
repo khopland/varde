@@ -173,6 +173,7 @@ class FailoverTest {
             assertThat(count("SELECT count(*) FROM varde.run_queue WHERE claims = 1 AND system_meta IS NULL AND task_id = " + task)).isOne();
             finish("second");
             awaitDone(task);
+            await(() -> !committed.isEmpty()); // the handler notes it after its commit
             assertThat(committed).containsExactly("second");
         }
     }

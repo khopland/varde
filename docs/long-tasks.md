@@ -142,6 +142,10 @@ Nothing runs while a task waits, on any node, so it may take months.
   [`task.once`](#steps-that-run-once).
 - **The signal joins your transaction**, like a push. With `varde.on(connection)`, call `afterCommit()` as you do for pushes.
 - **It may come before the task waits**, even before its first attempt. The task keeps it, and doesn't wait then.
+- **Look at the signal before you wait for it**, as above. If a handler returns `waitFor` for a signal that the task got before the
+  attempt began, without having called `task.signal`, it runs again at once. If it does the same again, the attempt fails and is
+  retried as usual, so the signal isn't lost. It may look in your own tables instead if a signal woke the task: then the task waits
+  for the next one.
 - **Either the signal or the timeout wins, for good.** A task that has timed out sees `TimedOut` in later attempts too, and
   `varde.signal` returns 0. It also does so when no unfinished task has the identifier. A signal reaches all that have it.
 - **A task can wait for one signal after another.** It still sees the earlier ones. To get several of one name, wait for it again
@@ -151,6 +155,8 @@ Nothing runs while a task waits, on any node, so it may take months.
 - The value can take 48 kB. `varde.signal` locks the tasks until your transaction ends, so end it soon.
 - `VardeAdmin.explain` and the dashboard tell what a task waits for. `runNow` wakes it without a signal, `cancel` ends it, and a
   push with `replace` puts a new one in its place.
+- **A dead letter that is revived keeps its signals**, and what has timed out. With a
+  [new payload](operations.md#fix-a-dead-letters-payload) it starts without any, as they answered the old one.
 
 In tests, `tester.drain(...)` stops at tasks that wait for a signal. Signal them, or let the timeout pass with
 `tester.advanceClock(...)`. Without a database, `TestTask` has `withSignal(...)` and `withTimedOut(...)`, and

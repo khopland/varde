@@ -33,7 +33,7 @@ queued AS (
            CASE WHEN t.ordering = 1 AND v.target_run_at > :now THEN -v.copy_id END,
            :now, v.target_run_at, v.copy_parent_id, v.copy_root_id, r.batch_id, v.copy_priority,
            t.replaceable, v.identifier, {{> task/lane_key}}, v.content_type, v.payload, v.headers,
-           COALESCE(v.system_meta, '{}') - ARRAY['revived_from', 'first_run', 'cursor', 'once', 'signals'] || v.copy_meta
+           COALESCE(v.system_meta, '{}') - ARRAY['revived_from', 'first_run', 'cursor', 'once', 'signals', 'woken_by'] || v.copy_meta
     FROM paced v
     JOIN varde.topic t ON t.id = v.topic_id
     LEFT JOIN rejoined r ON r.batch_id = v.batch_id AND v.rejoins

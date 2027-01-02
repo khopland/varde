@@ -19,6 +19,13 @@ final class Signals {
 
     /** In {@code system_meta}. */
     static final String KEY = "signals";
+    /**
+     * In {@code system_meta}: the mark of the signal that made the task ready, so that the attempt ran because of it, whether or
+     * not the handler looks at it. With {@link #UNREAD} before it if the task was to wait for a signal that it had, but that its
+     * handler had not looked at.
+     */
+    static final String WOKEN_BY = "woken_by";
+    static final String UNREAD = "unread ";
     static final int MAX_BYTES = 48 * 1024;
 
     private static final String TIMED_OUT = "";
@@ -44,11 +51,35 @@ final class Signals {
         return all == null ? null : HeadersJson.decode(all).get(signal.name());
     }
 
+    static String mark(String stored) {
+        int end = stored.indexOf(' ');
+        return end < 0 ? stored : stored.substring(0, end);
+    }
+
+    /** What an attempt that waits for the signal has seen of it, for {@code settle.sql}, which wakes it at once for anything else. */
+    static @Nullable String seen(ActiveTaskHandle<?> task, SignalRef<?> signal) {
+        String stored = stored(task.row, signal);
+        return stored == null || stored.equals(TIMED_OUT) || task.hasRead(signal)
+            || mark(stored).equals(task.row.systemMeta().get(WOKEN_BY)) ? stored : UNREAD + mark(stored);
+    }
+
+    /** Fails an attempt that was started for a signal the one before it had not looked at, and that hasn't done so either. */
+    static Decision checkRead(ActiveTaskHandle<?> task, Decision decision) {
+        if (!(decision instanceof Decision.WaitFor w)) {
+            return decision;
+        }
+        String seen = seen(task, w.signal());
+        return seen == null || !seen.startsWith(UNREAD) || !seen.equals(task.row.systemMeta().get(WOKEN_BY)) ? decision
+            : Decision.retry(new IllegalStateException("The handler waits for the signal '" + w.signal().name()
+                + "', which the task has got already. Look at it with task.signal(...) before you wait for it"));
+    }
+
     static <S> Signal<S> read(ActiveTaskHandle<?> task, SignalRef<S> signal, VardeEngine engine) {
         String refusal = refusal(signal, task.topic(), null);
         if (refusal != null) {
             throw new IllegalArgumentException(refusal);
         }
+        task.markRead(signal);
         String stored = stored(task.row, signal);
         if (stored == null) {
             return new Signal.NotYet<>();

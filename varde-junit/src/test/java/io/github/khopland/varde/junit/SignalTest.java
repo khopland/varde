@@ -26,6 +26,7 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -228,6 +229,79 @@ class SignalTest {
         assertThat(seen).containsExactly("received early");
     }
 
+    /** As when the first attempt only asks for the payment, and doesn't think that the answer may be there already. */
+    @Test
+    void aSignalThatTheHandlerHasNotLookedAtDoesNotGetLost() {
+        handler = task -> {
+            if (seen.isEmpty()) {
+                seen.add("asks");
+                return Decision.waitFor(PAID, TIMEOUT);
+            }
+            return waitUntilPaid(task);
+        };
+        push("a");
+        assertThat(varde().signal(PAID, "a", "early")).isOne();
+        drain();
+        assertThat(seen).containsExactly("asks", "received early");
+        ext.tester().assertSucceeded(ORDER, "a");
+        assertThat(ext.tester().task(ORDER, "a").failures()).isZero();
+    }
+
+    /** Or else it would run again and again without a delay, or lose the signal. */
+    @Test
+    void aHandlerThatNeverLooksAtItsSignalFailsUntilItIsCorrected() {
+        handler = _ -> {
+            seen.add("waits");
+            return Decision.waitFor(PAID, TIMEOUT);
+        };
+        push("a");
+        varde().signal(PAID, "a", "early");
+        drain();
+        long dead = ext.tester().assertDeadLettered(ORDER, "a",
+            error -> error.contains("waits for the signal 'paid', which the task has got")).taskId();
+        assertThat(seen).as("one more chance at once, and then the 5 attempts of the topic").hasSize(6);
+        assertThat(ext.tester().task(ORDER, "a").failures()).isEqualTo(5);
+
+        seen.clear();
+        handler = this::waitUntilPaid;
+        varde().admin().tasks(dead).revive();
+        drain();
+        assertThat(seen).containsExactly("received early");
+    }
+
+    /** Then a signal only says when to look, and the task may wait for the next one without having read the last. */
+    @Test
+    void aHandlerMayLookInItsOwnTablesInsteadOfAtTheSignal() {
+        AtomicInteger parcels = new AtomicInteger();
+        AtomicInteger whileItRuns = new AtomicInteger();
+        handler = task -> {
+            int there = parcels.get();
+            seen.add(there + " of 4");
+            if (whileItRuns.getAndSet(0) == 1) {
+                parcels.incrementAndGet();
+                varde().signal(PAID, task.identifier(), "one more");
+            }
+            return there < 4 ? Decision.waitFor(PAID, TIMEOUT) : Decision.success();
+        };
+        push("a");
+        drain();
+        parcels.set(1);
+        varde().signal(PAID, "a", "one");
+        drain();
+        assertThat(state("a")).isEqualTo("scheduled");
+        parcels.set(2);
+        whileItRuns.set(1);
+        varde().signal(PAID, "a", "two");
+        drain();
+        assertThat(state("a")).isEqualTo("scheduled");
+        parcels.set(4);
+        varde().signal(PAID, "a", "four");
+        drain();
+        assertThat(seen).containsExactly("0 of 4", "1 of 4", "2 of 4", "3 of 4", "4 of 4");
+        ext.tester().assertSucceeded(ORDER, "a");
+        assertThat(ext.tester().task(ORDER, "a").failures()).isZero();
+    }
+
     @Test
     void aSignalSurvivesACoalescingPush() {
         varde().coalesce(ORDER, "a", "x");
@@ -413,6 +487,34 @@ class SignalTest {
         varde().admin().tasks(ext.tester().assertDeadLettered(ORDER, "a").taskId()).revive();
         drain();
         assertThat(seen).containsExactly("received 50 kr", "received 50 kr");
+    }
+
+    /** The old signals answered the old payload: a payment of the wrong order, or nobody who paid it in time. */
+    @Test
+    void aDeadLetterWithANewPayloadStartsWithoutSignals() {
+        handler = task -> {
+            Decision decision = waitUntilPaid(task);
+            return "x".equals(task.payload()) && decision.equals(Decision.success())
+                ? Decision.deadLetter(new IllegalStateException("wrong address")) : decision;
+        };
+        push("paid");
+        push("late");
+        drain();
+        varde().signal(PAID, "paid", "50 kr");
+        drain();
+        ext.advanceClock(TIMEOUT.plusSeconds(1));
+        drain();
+        assertThat(seen).containsExactly("not yet", "not yet", "received 50 kr", "timed out");
+        for (String order : List.of("paid", "late")) {
+            seen.clear();
+            long dead = ext.tester().assertDeadLettered(ORDER, order).taskId();
+            varde().admin().reviveWithPayload(ORDER, dead, "y").orElseThrow();
+            drain();
+            assertThat(seen).as(order).containsExactly("not yet");
+            assertThat(varde().signal(PAID, order, "60 kr")).as(order).isOne();
+            drain();
+            assertThat(seen).as(order).containsExactly("not yet", "received 60 kr");
+        }
     }
 
     @Test

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.khopland.varde.BatchInfo;
 import io.github.khopland.varde.Decision;
 import io.github.khopland.varde.ManualTask;
 import io.github.khopland.varde.PushResult;
@@ -22,8 +23,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -265,6 +269,53 @@ class PushScopeTest {
                 .hasMessageContaining("An onComplete task takes an identifier, payload and headers only");
             assertThat(pushed()).isEqualTo(3);
             assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.task_batch")).isEqualTo(1);
+        }
+    }
+
+    /** The replace cancels the last other member of the sealed batch, which the follow-up joins right after. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFollowUpJoinsTheBatchThatAnotherPushOfItsTaskWouldHaveEnded(boolean completes) throws Exception {
+        TopicOptions options = TopicOptions.builder().pollInterval(Duration.ofMillis(20)).build();
+        List<String> failed = new CopyOnWriteArrayList<>();
+        CountDownLatch sealed = new CountDownLatch(1);
+        ThreadLocal<@Nullable Transaction> ofHandler = new ThreadLocal<>(); // not of the test, which looks at the batch meanwhile
+        InternalTopic<String> prices = InternalTopic.producerOnly("prices", TestDb.STRING, TopicOptions.builder().replaceable(true).build());
+        try (Varde varde = node().transactionBinding(() -> Optional.ofNullable(ofHandler.get())).internalTopic(prices)
+            .internalTopic(InternalTopic.of("parent", TestDb.STRING, options, task -> {
+                assertThat(sealed.await(20, TimeUnit.SECONDS)).isTrue();
+                task.push(draft("prices", "new").toBuilder().replace().build());
+                task.push(draft("mail", "child").toBuilder().batch(Objects.requireNonNull(task.batchId())).build());
+                if (!completes) {
+                    return Decision.success();
+                }
+                Transaction transaction = new Transaction(ds.getConnection());
+                ofHandler.set(transaction);
+                boolean done = false;
+                try {
+                    task.complete();
+                    done = true;
+                } catch (RuntimeException e) {
+                    failed.add(String.valueOf(e.getMessage()));
+                    throw e;
+                } finally {
+                    ofHandler.remove();
+                    transaction.end(done);
+                }
+                return Decision.success();
+            })).build()) {
+            varde.start();
+            long batch = varde.batches().create("b").onComplete(draft("done", "d")).open();
+            varde.push(draft("prices", "old").toBuilder().batch(batch).delay(Duration.ofHours(1)).build());
+            varde.push(draft("parent", "v").toBuilder().batch(batch).build());
+            assertThat(varde.batches().seal(batch)).isTrue();
+            sealed.countDown();
+            TestDb.await(() -> !failed.isEmpty() || varde.batches().get(batch).orElseThrow().succeeded() == 1);
+            assertThat(failed).isEmpty();
+            BatchInfo info = varde.batches().get(batch).orElseThrow();
+            assertThat(List.of(info.total(), info.pending(), info.succeeded(), info.cancelled())).containsExactly(3, 1, 1, 1);
+            assertThat(TestDb.query(ds, "SELECT count(*) FROM varde.run_queue q JOIN varde.topic t ON t.id = q.topic_id "
+                + "WHERE t.name = 'done'")).as("the follow-up has not run yet").isZero();
         }
     }
 

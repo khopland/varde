@@ -2,7 +2,8 @@
 -- signature, delay_us). A kind above 0 is the outcome to finish the task with. The others put it back on the queue, unless a
 -- limit or a cancel request finishes it:
 -- 0=failed, -1=failed without counting it, -2=later, -3=suspend, -4=its node died, -5=its node stopped, -6=wait for the signal
--- that detail names, of which the attempt has seen what trace says. If it has got a newer one meanwhile, it is ready at once.
+-- that detail names, of which the attempt has seen what trace says. If it has got another one, it is ready at once, and
+-- woken_by gets its mark (Signals.WOKEN_BY). A trace of 'unread <mark>' says that the handler has not looked at the one it had.
 -- A task that this claim no longer holds returns no row.
 WITH {{pick}},
 done AS MATERIALIZED (
@@ -12,8 +13,8 @@ done AS MATERIALIZED (
                 ELSE p.detail END AS detail,
            CASE WHEN p.kind = -4 AND x.outcome = 6 THEN 'varde:crash_loop'
                 ELSE p.signature END AS error_signature,
-           w.signals,
-           :now + interval '1 microsecond' * COALESCE(CASE WHEN w.signals ->> p.detail <> COALESCE(p.trace, '') THEN 0 END,
+           w.signals, w.woken_by,
+           :now + interval '1 microsecond' * COALESCE(CASE WHEN w.woken_by IS NOT NULL THEN 0 END,
                p.delay_us, 1000 * LEAST(r.max_ms,
                LEAST(r.max_ms, r.initial_ms * power(r.multiplier, LEAST(GREATEST(f.failures - 1, 0), 60)))
                * (1 + r.jitter * (2 * random() - 1)))) AS run_at,
@@ -50,7 +51,10 @@ done AS MATERIALIZED (
                CASE WHEN p.kind IN (0, 6) THEN COALESCE(q.first_failed_at, :now) ELSE q.first_failed_at END AS first_failed_at
     ) f
     CROSS JOIN LATERAL (
-        SELECT CASE WHEN p.kind = -6 THEN (q.system_meta ->> 'signals')::jsonb END AS signals
+        SELECT s.signals, CASE WHEN s.signals ->> p.detail <> COALESCE(p.trace, '') THEN
+                   CASE WHEN p.trace = 'unread ' || m.mark THEN p.trace ELSE m.mark END END AS woken_by
+        FROM (SELECT CASE WHEN p.kind = -6 THEN (q.system_meta ->> 'signals')::jsonb END AS signals) s
+        CROSS JOIN LATERAL (SELECT split_part(s.signals ->> p.detail, ' ', 1) AS mark) m
     ) w
     CROSS JOIN LATERAL (
         SELECT CASE WHEN p.kind > 0 THEN p.kind
@@ -72,7 +76,9 @@ back AS (
         suspend_reason  = CASE WHEN d.kind = -3 OR (d.kind = -6 AND s.stage = 2) THEN d.detail END,
         -- What the attempt has seen must not end the wait
         system_meta     = CASE WHEN s.stage = 2 AND d.signals ->> d.detail IS NOT NULL
-            THEN q.system_meta || jsonb_build_object('signals', (d.signals - d.detail)::text) ELSE q.system_meta END,
+            THEN q.system_meta || jsonb_build_object('signals', (d.signals - d.detail)::text)
+            WHEN d.woken_by IS NOT NULL THEN q.system_meta || jsonb_build_object('woken_by', d.woken_by)
+            ELSE q.system_meta END,
         errors          = d.errors
     FROM done d
     JOIN varde.topic t ON t.id = d.topic_id
@@ -92,7 +98,7 @@ follow_up AS (
         SELECT t.id, :now, :now, v.task_id, COALESCE(v.root_id, v.task_id), t.replaceable, v.identifier, {{> task/lane_key}},
                v.content_type, v.payload, v.headers, v.system_meta
         FROM (SELECT d.task_id, d.root_id, d.identifier, d.content_type, d.payload, d.headers, s.settings ->> 'on_dead_letter' AS target,
-                     d.system_meta - ARRAY['revived_from', 'first_run', 'cursor', 'once', 'signals'] AS system_meta
+                     d.system_meta - ARRAY['revived_from', 'first_run', 'cursor', 'once', 'signals', 'woken_by'] AS system_meta
               FROM done d
               JOIN varde.topic s ON s.id = d.topic_id
               WHERE d.outcome = 6) v

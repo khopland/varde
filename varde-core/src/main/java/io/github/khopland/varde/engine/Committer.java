@@ -390,7 +390,7 @@ final class Committer<T> {
             case Decision.WaitFor w -> {
                 kind = -6;
                 detail = w.signal().name();
-                trace = Signals.stored(task.row, w.signal());
+                trace = Signals.seen(task, w.signal());
                 delay = Math.max(1L, EngineSupport.micros(w.timeout()));
             }
             case Decision.Suspend s -> {
@@ -460,8 +460,12 @@ final class Committer<T> {
             }
         }
         List<PushPath.Pushed> pushed = new ArrayList<>();
+        List<Long> readyBatches = new ArrayList<>();
         for (PushPath.Prepared push : byTopic.values()) {
-            pushed.add(engine.pushes.write(conn, push, true));
+            pushed.add(engine.pushes.write(conn, push, true, readyBatches));
+        }
+        if (!readyBatches.isEmpty()) { // not before now, since a push to a later topic may have joined one
+            pushed.addLast(pushed.removeLast().waking(engine.batchStore.complete(conn, readyBatches).topics()));
         }
         return pushed;
     }

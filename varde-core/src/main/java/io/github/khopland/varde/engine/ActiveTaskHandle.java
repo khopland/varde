@@ -13,6 +13,7 @@ import io.github.khopland.varde.TypeRef;
 import io.github.khopland.varde.VardeObserver;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -52,6 +53,8 @@ final class ActiveTaskHandle<T> implements Task<T> {
     private volatile @Nullable TaskProgress progress;
 
     // guarded by this
+    /** The names of the signals that the handler has looked at. */
+    private Set<String> readSignals = Set.of();
     private @Nullable Thread thread;
     private boolean interruptOnCancel;
     private boolean separateThread;
@@ -346,6 +349,17 @@ final class ActiveTaskHandle<T> implements Task<T> {
     @Override
     public <S> Signal<S> signal(SignalRef<S> signal) {
         return Signals.read(this, signal, engine);
+    }
+
+    synchronized void markRead(SignalRef<?> signal) {
+        if (readSignals.isEmpty()) {
+            readSignals = new HashSet<>();
+        }
+        readSignals.add(signal.name());
+    }
+
+    synchronized boolean hasRead(SignalRef<?> signal) {
+        return readSignals.contains(signal.name());
     }
 
     @Override

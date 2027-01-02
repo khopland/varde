@@ -176,6 +176,13 @@ final class TaskRunner<T> {
                 open.apply(override -> classify(returned(null, deadline, override)));
                 return null;
             });
+            for (ActiveTaskHandle<T> task : done) {
+                Decision decision = Objects.requireNonNull(task.decision);
+                Decision checked = Signals.checkRead(task, decision);
+                if (!checked.equals(decision)) {
+                    task.decision = classify(checked);
+                }
+            }
         } catch (Throwable t) {
             Decision failure = failure(null, deadline, t);
             done.forEach(task -> task.decision = Decision.merge(Objects.requireNonNull(task.decision), failure));

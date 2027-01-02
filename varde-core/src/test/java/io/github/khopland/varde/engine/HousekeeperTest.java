@@ -172,7 +172,8 @@ class HousekeeperTest {
         for (int i = 0; i < 4; i++) {
             varde.batches().pushAll("b", List.of(), TaskDraft.ofInternal("mail", TestDb.STRING, "done", "v"));
         }
-        TestDb.update(ds, "UPDATE varde.task_batch SET completed_at = now() - interval '1 year' WHERE batch_id > 1");
+        TestDb.update(ds, "UPDATE varde.task_batch SET completed_at = now() - interval '1 year' "
+            + "WHERE batch_id > (SELECT min(batch_id) FROM varde.task_batch)");
         for (int i = 0; i < 6; i++) {
             varde.admin().topic("mail").pause("" + i, null);
             varde.admin().topic("mail").resume();

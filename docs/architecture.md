@@ -27,7 +27,8 @@ Modules bring tables of their own, created when the module is on the class path:
 suspended. On a `SINGULAR` or `FAIR` topic, `lane_key` is the key it shares with other tasks, and `lane_slot` is set
 while it holds that key back. The unique index `run_queue_lane_uq` over key and slot is what keeps two tasks of a key
 apart, whatever claims run at the same time. A task that [waits for a signal](long-tasks.md#wait-for-a-signal) is a scheduled one that is
-due at the timeout, with the signal's name in `suspend_reason`. The signals it has got are in `system_meta`.
+due at the timeout, with the signal's name in `suspend_reason`. The signals it has got are in `system_meta`,
+and so is which of them woke it last.
 
 **A row in `task_outcome`** has an `outcome` from 1 to 6, where 6 is a dead letter. Outcome 0 is no task to show: it only
 keeps the `dedupKey(key, window)` of a finished task taken until the window ends.

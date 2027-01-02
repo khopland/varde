@@ -347,8 +347,8 @@ class VardeAdminFiltersTest {
     void showsBatchesNodesAndHealth() {
         withApi(api -> {
             long batch = api.varde.batches().create("import").open();
-            assertThat(api.<List<Integer>>get("/batches", "$[*].batchId")).containsExactly((int) batch);
-            assertThat(api.<Integer>get("/batches/" + batch, "$.batchId")).isEqualTo((int) batch);
+            assertThat(api.<List<Long>>get("/batches", "$[*].batchId")).containsExactly(batch);
+            assertThat(api.<Long>get("/batches/" + batch, "$.batchId")).isEqualTo(batch);
             assertThat(api.send(HttpMethod.GET, "/batches/999", "").getStatus()).isEqualTo(404);
             assertThat(api.<Boolean>read(HttpMethod.POST, "/batches/999/cancel", "", "$.cancelled")).isFalse();
             assertThat(api.<List<Object>>get("/nodes", "$")).hasSize(1);

@@ -202,7 +202,8 @@ and so is a range whose lower bound is past its upper one.
 ### Fix a dead letter's payload
 
 A dead letter whose payload is wrong, such as an order with a field that a bug left empty, can be revived with a corrected
-one. The new task gets a new id and a new `idempotencyKey()`, and the history records the revive "with a new payload" and who
+one. The new task gets a new id and a new `idempotencyKey()`, starts without the
+[signals](long-tasks.md#wait-for-a-signal) that the old one had got, and the history records the revive "with a new payload" and who
 did it:
 
 ```java

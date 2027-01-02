@@ -155,7 +155,9 @@ public sealed interface Decision permits Decision.Success, Decision.Filtered, De
      * can wait for months.
      *
      * <p>If the signal has come since this attempt began, the task runs again at once. If this attempt had seen the signal
-     * already, the task waits for the next one of that name.
+     * already, the task waits for the next one of that name. So call {@link Task#signal} first: if the task had got the signal
+     * before this attempt began and the handler has not looked at it, the task runs again at once, and the attempt fails if that
+     * happens twice in a row.
      *
      * <p>It does not count as a failure. Like {@link #later}, it holds back later tasks of the same key on a
      * {@link Ordering#SINGULAR} topic.

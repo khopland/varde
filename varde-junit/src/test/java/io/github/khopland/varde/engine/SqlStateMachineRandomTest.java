@@ -158,7 +158,7 @@ class SqlStateMachineRandomTest {
         "claim.task", "claim.paused", "claim.dead-node",
         "claim.singular-blocked", "claim.lane-blocked-dead", "claim.lane-blocked-suspended",
         "fence.refused", "fence.other-task", "fence.other-node", "complete", "fail.retry", "fail.dead", "fail.dead-follow-up", "fail.budget", "fail.cancel-honoured",
-        "later", "wait", "wait.signalled-before", "wait.again", "wait.timed-out", "signal.wakes", "signal.kept", "signal.too-late",
+        "later", "wait", "wait.signalled-before", "wait.unread", "wait.again", "wait.timed-out", "signal.wakes", "signal.kept", "signal.too-late",
         "signal.revived", "push.coalesce-keeps-signals", "save-once", "save-once.revived", "suspend", "resume-suspended", "filter", "cancel.active", "cancel.queued", "cancel.request", "cancel.pending",
         "revive", "discard", "run-now", "replay",
         "reschedule.scheduled", "reschedule.ready", "reprioritize", "reprioritize.singular-skipped",
@@ -265,6 +265,8 @@ class SqlStateMachineRandomTest {
         @Nullable String waitsFor;
         /** The signals it has got, by name. An empty one timed out. */
         TreeMap<String, String> signals = new TreeMap<>();
+        /** The mark of the signal that made it ready, and whether that was because the attempt had not read it. */
+        @Nullable String wokenBy;
         /** Those it had when it was claimed. */
         Map<String, String> seen = Map.of();
         /** Single-byte payload tracked for coalescing merge verification. */
@@ -674,6 +676,7 @@ class SqlStateMachineRandomTest {
                     existing.expiresAt = expiresAt;
                     existing.fairnessKey = fairnessKey;
                     existing.once = null;
+                    existing.wokenBy = null;
                     existing.payloadByte = customMerge ? (byte) (existing.payloadByte + incomingByte) : incomingByte;
                     if (customMerge) {
                         verifyPayloadByte(existing.id, existing.payloadByte);
@@ -703,6 +706,7 @@ class SqlStateMachineRandomTest {
                     existing.expiresAt = expiresAt;
                     existing.fairnessKey = fairnessKey;
                     existing.once = null;
+                    existing.wokenBy = null;
                     existing.payloadByte = customMerge ? (byte) (existing.payloadByte + incomingByte) : incomingByte;
                     if (customMerge) {
                         verifyPayloadByte(existing.id, existing.payloadByte);
@@ -951,6 +955,9 @@ class SqlStateMachineRandomTest {
             String signal = !fresh.isEmpty() && rnd.nextBoolean() ? pick(fresh) : pick(SIGNALS);
             long timeout = pick(List.of(MINUTE, 5 * MINUTE));
             String seen = row != null ? row.seen.get(signal) : null;
+            if (seen != null && !seen.isEmpty() && rnd.nextInt(3) == 0) { // the handler has not looked
+                seen = Signals.UNREAD + Signals.mark(seen);
+            }
             note("waitFor %s %s timeout=%d seen=%s".formatted(tok, signal, timeout, seen));
             TaskStore.Settled settled = commit(List.of(new TaskStore.Decided(held(tok), (short) -6, signal, seen, micros(timeout), false)),
                 null).settled().get(tok.id());
@@ -963,6 +970,11 @@ class SqlStateMachineRandomTest {
                 } else if (got != null && !got.equals(seen)) {
                     putBack(row, now);
                     expected = "0 " + now;
+                    row.wokenBy = Signals.mark(got);
+                    if ((Signals.UNREAD + row.wokenBy).equals(seen)) {
+                        row.wokenBy = seen;
+                        hit("wait.unread");
+                    }
                     hit("wait.signalled-before");
                 } else {
                     if (row.signals.remove(signal) != null) {
@@ -1017,6 +1029,7 @@ class SqlStateMachineRandomTest {
                 r.signals.put(signal, value);
                 if (signal.equals(r.waitsFor)) {
                     r.waitsFor = null;
+                    r.wokenBy = Signals.mark(value);
                     r.state = 0;
                     r.runAt = now;
                     hit("signal.wakes");
@@ -1650,8 +1663,8 @@ class SqlStateMachineRandomTest {
                     + "(extract(epoch FROM (expires_at - ?)) * 1000)::bigint, "
                     + "(extract(epoch FROM (first_failed_at - ?)) * 1000)::bigint, lane_key, "
                     + "CASE WHEN node_id IS NOT NULL AND lane_slot >= 0 THEN -task_id ELSE lane_slot END, system_meta ->> 'once', "
-                    + "CASE WHEN stage = 2 THEN suspend_reason END, system_meta ->> 'signals' "
-                    + "FROM varde.run_queue ORDER BY task_id")) {
+                    + "CASE WHEN stage = 2 THEN suspend_reason END, system_meta ->> 'signals', "
+                    + "system_meta ->> 'woken_by' FROM varde.run_queue ORDER BY task_id")) {
                 Timestamp baseTs = Timestamp.from(baseInstant);
                 ps.setTimestamp(1, baseTs);
                 ps.setTimestamp(2, baseTs);
@@ -1663,14 +1676,14 @@ class SqlStateMachineRandomTest {
                     "lr" + rs.getInt(11), rs.getBoolean(12) ? "cancel" : "-", "run" + rs.getLong(13),
                     "exp" + nullableLong(rs, 14), "ff" + nullableLong(rs, 15), "key " + rs.getString(16),
                     "slot " + nullableLong(rs, 17), "once " + rs.getString(18), "waits for " + rs.getString(19),
-                    "signals " + new TreeMap<>(HeadersJson.decode(rs.getString(20)))));
+                    "signals " + new TreeMap<>(HeadersJson.decode(rs.getString(20))), "woken by " + rs.getString(21)));
             }
             List<String> modelQueue = queue.values().stream().map(r -> String.join(" ",
                 "#" + r.id, "t" + topicIds[r.topic], r.ident, "s" + r.state, "c" + r.claims, "f" + r.failures,
                 "p" + r.priority, "n" + r.node, r.coalescable ? "coalescable" : "-", "d" + r.dedup,
                 "lr" + r.leaseRequeues, r.cancelRequested ? "cancel" : "-", "run" + r.runAt, "exp" + r.expiresAt,
                 "ff" + r.firstFailedAt, "key " + laneKeyOf(r), "slot " + laneSlotOf(r), "once " + r.once,
-                "waits for " + r.waitsFor, "signals " + r.signals))
+                "waits for " + r.waitsFor, "signals " + r.signals, "woken by " + r.wokenBy))
                 .toList();
             expect("run_queue", modelQueue, dbQueue);
 

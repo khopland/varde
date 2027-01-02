@@ -237,7 +237,7 @@ final class EngineBatches implements Batches {
         }
         PushPath.Prepared callback = encode(onComplete);
         return engine.batchStore.create(
-            conn, name, engine.topicStore.idOf(conn, callback.topic(), null), callback.items().getFirst());
+            conn, name, engine.topicStore.referTo(conn, callback.topic()), callback.items().getFirst());
     }
 
     private long createKeyedBatch(
@@ -251,7 +251,7 @@ final class EngineBatches implements Batches {
         @Nullable EncodedPush callbackItem = null;
         if (onComplete != null) {
             PushPath.Prepared callback = encode(onComplete);
-            topicId = engine.topicStore.idOf(conn, callback.topic(), null);
+            topicId = engine.topicStore.referTo(conn, callback.topic());
             callbackItem = callback.items().getFirst();
         }
         for (int i = 0; i < OPEN_OR_GET_ATTEMPTS; i++) {

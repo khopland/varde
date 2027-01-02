@@ -1,5 +1,6 @@
 -- What a node follows of the topics it runs
 SELECT t.id,
+       t.settings_version,
        t.ordering,
        t.lane_blocking > 0 AS lane_blocking,
        (t.concurrency ->> 'per_node')::int AS per_node,

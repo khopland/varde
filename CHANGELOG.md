@@ -126,6 +126,10 @@ schema; the release's section says what changed and what to do about it.
 
   Only the locked task waits now.
 - Housekeeping no longer looks up to 50 times a second for a due task that is locked, but once.
+- A batch could complete without its `onComplete` task. It happened if the task's topic, which no running node handled, was deleted
+  while the transaction that created the batch was still open. The deletion now waits for that transaction, and is then refused.
+- After a failover that lost the commit in which a node had stored new [settings of a topic](docs/tasks.md#options), the old ones
+  applied until a node started, and `varde.health()` said `DEGRADED`. The next heartbeat now stores them again.
 - `VardeAdmin.diagnose()` names the session whose transaction keeps Postgres from cleaning up, when its database user may not see
   what others do. It could name one that had only taken a snapshot since. And it no longer blames Postgres's own
   autovacuum, whose launcher it could take for a standby, while another transaction was open for long.

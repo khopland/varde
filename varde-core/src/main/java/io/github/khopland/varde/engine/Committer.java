@@ -547,7 +547,7 @@ final class Committer<T> {
     /** Writes in the caller's transaction, all or nothing: the caller may catch what a hook throws, and commit. */
     private void join(CallerTx caller, ActiveTaskHandle<T> task, EngineTx.Work<List<PushPath.Pushed>> work) {
         caller.run(false, (conn, afterCommit) -> {
-            Savepoint before = task.needsTransaction() ? conn.setSavepoint() : null;
+            Savepoint before = task.staging.mayHaveToWrite() ? conn.setSavepoint() : null;
             List<PushPath.Pushed> pushed;
             try {
                 pushed = work.run(conn);
@@ -575,7 +575,7 @@ final class Committer<T> {
             if (committed) {
                 task.close(written);
             } else {
-                if (bound.isOutcomeUnknown() && !(written.hooks().isEmpty() && written.staged().isEmpty())) {
+                if (bound.isOutcomeUnknown() && !written.isEmpty()) {
                     task.staging.mayBeWritten();
                 }
                 task.putBack(written);

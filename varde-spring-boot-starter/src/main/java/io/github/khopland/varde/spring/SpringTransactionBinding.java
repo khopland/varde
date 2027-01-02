@@ -32,6 +32,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <p>A push from an {@code afterCommit} callback commits by itself, since the transaction is over by then. To tell, the
  * binding must know of the transaction before it commits: see {@link #watch}.
+ *
+ * <p>In a transaction of another manager that runs inside one on Varde's {@link DataSource}, all still belongs to the outer one,
+ * and waits for its end.
  */
 public final class SpringTransactionBinding implements TransactionBinding {
 
@@ -46,14 +49,15 @@ public final class SpringTransactionBinding implements TransactionBinding {
     /**
      * Lets pushes from the {@code afterCommit} callbacks of this manager's transactions tell that those have committed. The
      * auto-configuration calls this for every transaction manager that is a Spring bean; call it for any other. Without it,
-     * such a push is lost, unless something was pushed in the same transaction before it committed.
+     * such a push is lost, unless something was pushed in the same transaction before it committed. And what a task saves while
+     * a transaction of another manager runs inside one of this manager may count as saved although this one rolls back.
      */
     public static void watch(ConfigurableTransactionManager transactionManager) {
         transactionManager.addListener(new TransactionExecutionListener() {
             @Override
             public void afterBegin(TransactionExecution transaction, @Nullable Throwable failure) {
                 if (failure == null && TransactionSynchronizationManager.isSynchronizationActive()) {
-                    CommitMark.current();
+                    CommitMark.current().ownConnections();
                 }
             }
         });
@@ -61,27 +65,24 @@ public final class SpringTransactionBinding implements TransactionBinding {
 
     @Override
     public Optional<ActiveTransaction> current() {
-        return TransactionSynchronizationManager.isSynchronizationActive()
-            && TransactionSynchronizationManager.isActualTransactionActive() && CommitMark.current().join()
-            ? Optional.of(new SpringActiveTransaction()) : Optional.empty();
+        if (!TransactionSynchronizationManager.isSynchronizationActive()
+                || !TransactionSynchronizationManager.isActualTransactionActive()) {
+            return Optional.empty();
+        }
+        DataSource bound = resolveTransactionalDataSource();
+        CommitMark transaction = bound != null && TransactionSynchronizationManager.getResource(bound) instanceof ConnectionHolder own
+            ? CommitMark.of(own) : CommitMark.current();
+        return transaction.join() ? Optional.of(new SpringActiveTransaction(transaction)) : Optional.empty();
     }
 
-    private @Nullable AfterCommitActions findAfterCommitActions() {
-        for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
-            if (sync instanceof AfterCommitActions actions && actions.owner == this) {
+    private AfterCommitActions afterCommitActions(CommitMark transaction) {
+        for (TransactionSynchronization callback : transaction.callbacks()) {
+            if (callback instanceof AfterCommitActions actions && actions.owner == this) {
                 return actions;
             }
         }
-        return null;
-    }
-
-    private AfterCommitActions getOrRegisterAfterCommitActions() {
-        AfterCommitActions existing = findAfterCommitActions();
-        if (existing != null) {
-            return existing;
-        }
         AfterCommitActions created = new AfterCommitActions(this);
-        TransactionSynchronizationManager.registerSynchronization(created);
+        transaction.register(created);
         return created;
     }
 
@@ -167,12 +168,17 @@ public final class SpringTransactionBinding implements TransactionBinding {
     }
 
     private final class SpringActiveTransaction implements ActiveTransaction {
+        private final CommitMark transaction;
         private @Nullable DataSource acquiredDataSource;
         private @Nullable AfterCommitActions actions;
 
+        SpringActiveTransaction(CommitMark transaction) {
+            this.transaction = transaction;
+        }
+
         private AfterCommitActions actions() {
             if (actions == null) {
-                actions = getOrRegisterAfterCommitActions();
+                actions = afterCommitActions(transaction);
             }
             return actions;
         }

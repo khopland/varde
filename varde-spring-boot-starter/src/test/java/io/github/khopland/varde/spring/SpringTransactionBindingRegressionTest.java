@@ -653,6 +653,48 @@ class SpringTransactionBindingRegressionTest {
         }
     }
 
+    /** The connection of the outer transaction is still there, but nothing commits what would be written on it. */
+    @Test
+    void aPushInsideTheTransactionOfAnotherManagerFollowsTheOuterOne() {
+        try (EmbeddedVardePostgres.TestDatabase db = EmbeddedVardePostgres.createDatabase();
+             EmbeddedVardePostgres.TestDatabase otherDb = EmbeddedVardePostgres.createDatabase(); HikariDataSource ds = pool(db, false)) {
+            DataSourceTransactionManager manager = new DataSourceTransactionManager(ds);
+            DataSourceTransactionManager otherManager = new DataSourceTransactionManager(otherDb.dataSource());
+            SpringTransactionBinding.watch(manager);
+            SpringTransactionBinding.watch(otherManager);
+            TransactionTemplate tx = new TransactionTemplate(manager);
+            TransactionTemplate other = new TransactionTemplate(otherManager);
+            SpringTransactionBinding binding = new SpringTransactionBinding(ds);
+            List<String> order = new ArrayList<>();
+            try (Varde varde = Varde.builder(ds).migrateSchema(false).producerOnly().transactionBinding(binding)
+                .handler(new TxDemoTopic()).build()) {
+                varde.start();
+                tx.executeWithoutResult(_ -> {
+                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            other.executeWithoutResult(_ -> varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "after commit", "v")));
+                        }
+                    });
+                    other.executeWithoutResult(_ -> {
+                        varde.push(TaskDraft.of(TX_DEMO_TOPIC_TOPIC, "inside", "v"));
+                        TransactionBinding.ActiveTransaction active = binding.current().orElseThrow();
+                        active.afterCommit(() -> order.add("committed"));
+                        active.afterCompletion(committed -> order.add("completed " + committed));
+                        active.afterCommit(() -> {
+                            throw new IllegalStateException("simulated");
+                        });
+                    });
+                    order.add("the inner one has ended");
+                });
+                assertThat(order).containsExactly("the inner one has ended", "committed", "completed true");
+                assertThat(varde.admin().searchByIdentifier("inside", 10)).hasSize(1);
+                assertThat(varde.admin().searchByIdentifier("after commit", 10)).hasSize(1);
+                assertThat(TransactionSynchronizationManager.getResourceMap()).as("what is left on the thread").isEmpty();
+            }
+        }
+    }
+
     @ParameterizedTest(name = "the application''s own transaction manager: {0}")
     @ValueSource(booleans = { false, true })
     void theAutoConfigurationWatchesTheTransactionManager(boolean ownManager) {
